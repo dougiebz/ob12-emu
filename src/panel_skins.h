@@ -18,3 +18,19 @@ constexpr PanelSkin panel_skins[] = {
     {"OLED white", {0x00, 0x00, 0x00}, {0x07, 0x08, 0x0a}, {0xf2, 0xf5, 0xff}, {0.85f, 0.9f, 1.f}, {0.95f, 0.96f, 1.f}, {1.f, 1.f, 1.f}},
 };
 constexpr int panel_skin_count = sizeof panel_skins / sizeof panel_skins[0];
+
+// The colours of the panel itself: its paint and its print, A R G B. 0 is the unit, royal blue with
+// cream print. lift is added to the greys of the knobs, caps and keys, which are near black on the
+// unit and would sink into a dark panel. Also a user setting (panel_colours.txt), separate from the
+// display's.
+struct PanelColours {
+    const char* name;
+    unsigned panel, print;
+    int lift;
+};
+
+constexpr PanelColours panel_colour_sets[] = {
+    {"Original", 0xff2251b0, 0xffece5c6, 0},
+    {"Modern dark", 0xff1b1c1f, 0xffe2e4e8, 0x2c},
+};
+constexpr int panel_colour_count = sizeof panel_colour_sets / sizeof panel_colour_sets[0];

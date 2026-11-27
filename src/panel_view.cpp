@@ -1002,5 +1002,6 @@ int PanelView::output_gain_db() {
 float PanelView::output_gain() { return powf(10.f, output_gain_db() / 20.f); }
 
 float PanelView::aspect() const { return impl->art_w * (1 + panel_c_w / panel_frame_w) / impl->art_h; }
+int PanelView::extra_height() const { return 0; }
 
 void PanelView::on_width_request(std::function<void(int)> request) { impl->width_request = std::move(request); }

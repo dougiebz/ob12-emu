@@ -13,6 +13,7 @@ public:
     void detach();
     void resize(int width, int height);
     float aspect() const;  // width over height of the art
+    int extra_height() const;  // what the view adds under the art at any size: 0, or the macOS panel's bar
     // The right click menu offers sizes; the owner resizes the window and calls resize().
     void on_width_request(std::function<void(int width)> request);
     static constexpr int base_width = 1500;  // the 100% size

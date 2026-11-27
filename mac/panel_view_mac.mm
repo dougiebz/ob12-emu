@@ -40,6 +40,7 @@ namespace {
 
 struct Run {
     uint32_t argb;
+    uint32_t art_argb = 0;  // as the art file has it: recolour() starts from this
     uint8_t mode;  // 1 fill (no antialias), 2 fill even-odd, 3 stroke, 4 push clip, 5 pop clip
     float width;
     std::vector<uint8_t> kinds;
@@ -57,7 +58,7 @@ struct Moving {
 };
 
 const int scale_percents[] = {50, 67, 75, 100, 125, 150, 200};
-const uint32_t panel_blue = 0xff2251b0, panel_cream = 0xffece5c6;
+// The panel's paint and print are panel_colour_sets[0] on the unit; see panel_now() below.
 const int min_width = 600;
 
 void set_fill(CGContextRef c, uint32_t argb, float alpha = 1) {
@@ -96,6 +97,25 @@ void write_skin(int i) {
     skin_index = i;
     if (FILE* f = fopen(skin_file().c_str(), "w")) { fprintf(f, "%d\n", i); fclose(f); }
 }
+
+// The panel's own colours, chosen and kept the same way.
+std::atomic<int> colours_index{-1};
+std::string colours_file() { return ob12mac::support_folder(true) + "/panel_colours.txt"; }
+int current_colours() {
+    int i = colours_index.load();
+    if (i < 0) {
+        i = 0;
+        if (FILE* f = fopen(colours_file().c_str(), "r")) { if (fscanf(f, "%d", &i) != 1) i = 0; fclose(f); }
+        if (i < 0 || i >= panel_colour_count) i = 0;
+        colours_index = i;
+    }
+    return i;
+}
+void write_colours(int i) {
+    colours_index = i;
+    if (FILE* f = fopen(colours_file().c_str(), "w")) { fprintf(f, "%d\n", i); fclose(f); }
+}
+const PanelColours& panel_now() { return panel_colour_sets[current_colours()]; }
 
 std::string width_file() { return ob12mac::support_folder(true) + "/editor_width.txt"; }
 int load_width() {
@@ -250,11 +270,16 @@ struct PanelArt {
         }
         if (!ok) { runs.clear(); return; }
         fix_art();
+        for (Run& r : runs) r.art_argb = r.argb;
     }
 
+    int colours_shown = 0;  // the panel colours the runs are in
     void recolour() {
         const float k = art_w / panel_frame_w;
+        colours_shown = current_colours();
+        const int lift = panel_now().lift;
         for (Run& r : runs) {
+            r.argb = r.art_argb;
             if (r.mode >= 4 || r.points.empty()) continue;
             int cr = (r.argb >> 16) & 255, cg = (r.argb >> 8) & 255, cb = r.argb & 255;
             if (std::abs(cr - cg) > 12 || std::abs(cg - cb) > 12) continue;
@@ -268,15 +293,16 @@ struct PanelArt {
             if (r.argb == 0xffbcbec0 && r.mode == 2 && w < 30 && r.moving) { r.argb = a | 0xd6d6d4; continue; }
             if (v > 0xf0 && figures == 1 && w < 1 && h > 40) { r.argb = a | 0x0c0c0e; continue; }
             if (v > 0xf0) { r.argb = a | 0xdcdcd8; continue; }
-            if (v < 0x40 && r.mode == 1 && !r.moving && w < 8 && h < 3) { r.argb = a | (panel_cream & 0xffffff); continue; }
+            if (v < 0x40 && r.mode == 1 && !r.moving && w < 8 && h < 3) { r.argb = a | (panel_now().print & 0xffffff); continue; }
             if (v < 0x40 && r.mode != 1) {
-                if (r.mode == 3 && figures >= 60) { r.argb = a | 0x3a3a3c; continue; }
+                if (r.mode == 3 && figures >= 60) { int g = 0x3a + lift; r.argb = a | (uint32_t)(g << 16 | g << 8 | (g + 2)); continue; }
                 bool plain_block = r.mode != 3 && r.kinds.size() <= 6 && (w > 40 || h > 40);
-                r.argb = plain_block ? (a | 0x0c0c0e) : (a | (panel_cream & 0xffffff));
+                r.argb = plain_block ? (a | 0x0c0c0e) : (a | (panel_now().print & 0xffffff));
                 continue;
             }
             int d = 0x12 + std::max(0, v - 0x30) * 30 / 100;
             if (d > 0x58) d = 0x58;
+            d += lift;
             r.argb = a | (uint32_t)(d << 16 | d << 8 | d);
         }
     }
@@ -522,7 +548,7 @@ struct PanelArt {
         CGContextRef c = CGLayerGetContext(art_layer);
         CGContextTranslateCTM(c, 0, height);  // y down, as the art
         CGContextScaleCTM(c, 1, -1);
-        set_fill(c, panel_blue);
+        set_fill(c, panel_now().panel);
         CGContextFillRect(c, CGRectMake(0, 0, width, height));
         CGContextSaveGState(c);
         CGContextTranslateCTM(c, left(), 0);
@@ -553,7 +579,7 @@ struct PanelArt {
             NSSize size = [str sizeWithAttributes:attrs];
             [str drawAtPoint:NSMakePoint(cx * s - size.width / 2, cy * s - size.height / 2) withAttributes:attrs];
         };
-        set_stroke(c, panel_cream);
+        set_stroke(c, panel_now().print);
         CGContextSetLineWidth(c, line);
         for (const Box& b : boxes) {
             CGPathRef rounded = CGPathCreateWithRoundedRect(CGRectMake(x0 * s, b.y0 * s, (x1 - x0) * s, (b.y1 - b.y0) * s), 15 * s, 15 * s, nullptr);
@@ -578,7 +604,7 @@ struct PanelArt {
             if (led.x >= 0 || led.lamp) continue;
             set_fill(c, 0xff0c0c0e);
             CGContextFillEllipseInRect(c, CGRectMake((led.x - 3.4f) * s, (led.y - 3.4f) * s, 6.8f * s, 6.8f * s));
-            set_stroke(c, panel_cream);
+            set_stroke(c, panel_now().print);
             CGContextSetLineWidth(c, 0.9f * s);
             CGContextStrokeEllipseInRect(c, CGRectMake((led.x - 3.6f) * s, (led.y - 3.6f) * s, 7.2f * s, 7.2f * s));
         }
@@ -610,7 +636,7 @@ struct PanelArt {
             if (!p.slider || !moving[i].found) continue;
             if (!CGRectIsInfinite(seen) && !CGRectIntersectsRect(CGRectMake((p.x - 6) * f, (p.y - 46) * f, 12 * f, 130 * f), seen)) continue;
             float top = p.y - 44.6f, bottom = p.y + 81;
-            set_fill(c, panel_blue);
+            set_fill(c, panel_now().panel);
             CGContextFillRect(c, CGRectMake((p.x - 5.2f) * f, top * f, 10.4f * f, (bottom + 0.9f - top) * f));
             set_fill(c, 0xff0c0c0e);
             CGContextFillRect(c, CGRectMake((p.x - 0.9f) * f, (p.y - 43.6f) * f, 1.7f * f, (bottom - 2.1f - (p.y - 43.6f)) * f));
@@ -732,7 +758,7 @@ struct PanelArt {
 
     void paint(CGContextRef c, float backing, CGRect dirty) {
         if (!art_layer || art_backing != backing) { render_art(c); art_backing = backing; }
-        set_fill(c, panel_blue);
+        set_fill(c, panel_now().panel);
         CGContextFillRect(c, CGRectMake(0, 0, width, height));
         if (art_layer) {
             CGContextSaveGState(c);
@@ -798,7 +824,7 @@ struct PanelArt {
     // The static art drawn as vectors, only the runs that reach `visible` (view units): for the
     // magnifier, sharp at any zoom where the cached layer would be blurred.
     void draw_static_vector(CGContextRef c, CGRect visible) {
-        set_fill(c, panel_blue);
+        set_fill(c, panel_now().panel);
         CGContextFillRect(c, visible);
         float scale = art_scale();
         if (scale <= 0) return;
@@ -1233,6 +1259,7 @@ struct Canvas {
 // redrawing at their own rate (up to 120 a second) piled up and froze the editor.
 - (void)clockTick {
     if (_skinShown != current_skin()) { _skinShown = current_skin(); _dirty = YES; }
+    if (_art->colours_shown != current_colours()) { _art->recolour(); _art->art_backing = 0; _dirty = YES; }
     bool lcd = _art->poll_lcd();
     CGRect lamps = _art->poll_leds();
     bool leds = !CGRectIsNull(lamps);
@@ -1646,6 +1673,14 @@ struct Canvas {
         item.state = i == current_skin() ? NSControlStateValueOn : NSControlStateValueOff;
     }
     [menu addItemWithTitle:@"Display and lamps" action:nil keyEquivalent:@""].submenu = skins;
+    NSMenu* colours = [[NSMenu alloc] initWithTitle:@"Panel"];
+    for (int i = 0; i < panel_colour_count; i++) {
+        NSMenuItem* item = [colours addItemWithTitle:[NSString stringWithUTF8String:panel_colour_sets[i].name] action:@selector(setColours:) keyEquivalent:@""];
+        item.target = self;
+        item.tag = i;
+        item.state = i == current_colours() ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    [menu addItemWithTitle:@"Panel" action:nil keyEquivalent:@""].submenu = colours;
     [menu addItem:[NSMenuItem separatorItem]];
     for (int percent : scale_percents) {
         NSMenuItem* item = [menu addItemWithTitle:[NSString stringWithFormat:@"%d%%", percent] action:@selector(setScale:) keyEquivalent:@""];
@@ -1660,6 +1695,10 @@ struct Canvas {
 }
 
 - (void)setGain:(NSMenuItem*)item { write_gain((int)item.tag); }
+
+- (void)setColours:(NSMenuItem*)item {
+    if (item.tag >= 0 && item.tag < panel_colour_count) write_colours((int)item.tag);  // the clock redraws
+}
 
 - (void)setSkin:(NSMenuItem*)item {
     if (item.tag < 0 || item.tag >= panel_skin_count) return;

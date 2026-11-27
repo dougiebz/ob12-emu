@@ -126,7 +126,7 @@ int current_colours() {
     if (i < 0) {
         i = 0;
         if (FILE* f = fopen(colours_file(false).c_str(), "r")) { if (fscanf(f, "%d", &i) != 1) i = 0; fclose(f); }
-        if (i < 0 || i >= panel_colour_count) i = 0;
+        if (i < 0 || i > panel_colour_count) i = 0;  // panel_colour_count itself: the photo skin
         colours_index = i;
     }
     return i;
@@ -135,7 +135,12 @@ void write_colours(int i) {
     colours_index = i;
     if (FILE* f = fopen(colours_file(true).c_str(), "w")) { fprintf(f, "%d\n", i); fclose(f); }
 }
-const PanelColours& panel_now() { return panel_colour_sets[current_colours()]; }
+// The photo skin: images in a folder named skin beside the rom folder (surface.png, knob.png,
+// slider_cap.png, key.png, data_wheel.png). The panel offers it only when they are there; it keeps
+// the unit's own colours for the print, which stays the vector art.
+std::atomic<bool> photo_available{false};
+bool photo_on() { return photo_available && current_colours() == panel_colour_count; }
+const PanelColours& panel_now() { return panel_colour_sets[current_colours() < panel_colour_count ? current_colours() : 0]; }
 const UINT_PTR frame_timer = 1;
 
 }  // namespace
@@ -147,6 +152,15 @@ struct PanelView::Impl {
     ID2D1RenderTarget* target = nullptr;        // the window's, or a WIC bitmap's for save_image
     ID2D1HwndRenderTarget* hwnd_target = nullptr;
     ID2D1Bitmap* art = nullptr;       // the panel at the current size
+    // The photo skin's images, made with the render target, and the surface as a tiling brush.
+    std::wstring skin_folder;
+    ID2D1Bitmap* photo_surface = nullptr;
+    ID2D1Bitmap* photo_knob = nullptr;
+    ID2D1Bitmap* photo_cap = nullptr;
+    ID2D1Bitmap* photo_key = nullptr;
+    ID2D1Bitmap* photo_wheel = nullptr;
+    ID2D1BitmapBrush* photo_brush = nullptr;
+    bool photo_shown = false;  // the art layer was made for the photo skin
     ID2D1Bitmap* lcd = nullptr;
     ID2D1SolidColorBrush* brush = nullptr;
     std::vector<Run> runs;
@@ -536,15 +550,116 @@ struct PanelView::Impl {
         }
     }
 
+    ID2D1Bitmap* load_image(const wchar_t* name) {
+        ID2D1Bitmap* bitmap = nullptr;
+        IWICImagingFactory* wic = nullptr;
+        IWICBitmapDecoder* decoder = nullptr;
+        IWICBitmapFrameDecode* frame = nullptr;
+        IWICFormatConverter* converter = nullptr;
+        std::wstring path = skin_folder + L"\\" + name;
+        if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+            SUCCEEDED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder)) &&
+            SUCCEEDED(decoder->GetFrame(0, &frame)) && SUCCEEDED(wic->CreateFormatConverter(&converter)) &&
+            SUCCEEDED(converter->Initialize(frame, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeMedianCut)))
+            target->CreateBitmapFromWicBitmap(converter, nullptr, &bitmap);
+        release(converter); release(frame); release(decoder); release(wic);
+        return bitmap;
+    }
+
+    // The images are made once per render target. One missing: the vector panel is drawn instead.
+    bool photo_ready() {
+        if (!photo_on() || !target) return false;
+        if (!photo_surface) {
+            photo_surface = load_image(L"surface.png");
+            photo_knob = load_image(L"knob.png");
+            photo_cap = load_image(L"slider_cap.png");
+            photo_key = load_image(L"key.png");
+            photo_wheel = load_image(L"data_wheel.png");
+            if (photo_surface)
+                target->CreateBitmapBrush(photo_surface, D2D1::BitmapBrushProperties(D2D1_EXTEND_MODE_WRAP, D2D1_EXTEND_MODE_WRAP), &photo_brush);
+        }
+        return photo_brush && photo_knob && photo_cap && photo_key && photo_wheel;
+    }
+
+    // The surface tile covers 1400 frame units, so its grain keeps its size against the controls.
+    void aim_surface(float s, float dx) {
+        float k = 1400 * s / photo_surface->GetSize().width;
+        photo_brush->SetTransform(D2D1::Matrix3x2F::Scale(k, k) * D2D1::Matrix3x2F::Translation(dx, 0));
+    }
+
+    // The photo skin's controls, in place of draw_moving: the vector bodies stay in the art below and
+    // each image covers its own. Frame units times s, under shift().
+    void draw_photo(float s) {
+        const float kf = art_w / panel_frame_w;  // art units a frame unit
+        D2D1::Matrix3x2F keep;
+        target->GetTransform(&keep);
+        auto shadow = [&](float cx, float cy, float w, float h, bool round) {
+            for (int pass = 0; pass < 2; pass++) {
+                float grow = pass ? 1.04f : 1.12f, drop = (pass ? 0.05f : 0.10f) * h;
+                brush->SetColor(D2D1::ColorF(0, 0, 0, 0.20f));
+                if (round) target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy + drop), w * grow / 2, h * grow / 2), brush);
+                else target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - w * grow / 2, cy - h * grow / 2 + drop, cx + w * grow / 2, cy + h * grow / 2 + drop), h * 0.2f, h * 0.2f), brush);
+            }
+        };
+        auto image = [&](ID2D1Bitmap* b, float cx, float cy, float w, float h, float angle) {
+            if (angle != 0) target->SetTransform(D2D1::Matrix3x2F::Rotation(angle, D2D1::Point2F(cx, cy)) * keep);
+            target->DrawBitmap(b, D2D1::RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2), 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            if (angle != 0) target->SetTransform(keep);
+        };
+        int count = sizeof panel_pots / sizeof panel_pots[0];
+        // A slider's slot: the surface over the art's slot frame, then the slit, as draw_moving lays them.
+        aim_surface(s, -left());
+        for (int i = 0; i < count; i++) {
+            const PanelPot& p = panel_pots[i];
+            if (!p.slider) continue;
+            float top = p.y - 44.6f, bottom = p.y + 81;
+            target->FillRectangle(D2D1::RectF((p.x - 5.2f) * s, top * s, (p.x + 5.2f) * s, (bottom + 0.9f) * s), photo_brush);
+            brush->SetColor(color(0xff0c0c0e));
+            target->FillRectangle(D2D1::RectF((p.x - 1.4f) * s, (p.y - 43.6f) * s, (p.x + 1.4f) * s, (bottom - 2.1f) * s), brush);
+        }
+        const float key_w = 46 * s, key_h = key_w * photo_key->GetSize().height / photo_key->GetSize().width;
+        for (const PanelKey& k : panel_keys) {
+            bool cursor = k.x > 1700 && k.x < 1800 && k.y > 490 && k.y < 580;  // the cursor pad keeps its own shapes
+            if (cursor) continue;
+            shadow(k.x * s, k.y * s, key_w, key_h, true);
+            image(photo_key, k.x * s, k.y * s, key_w, key_h, 0);
+        }
+        for (int i = 0; i < count; i++) {
+            const PanelPot& p = panel_pots[i];
+            const Moving& m = moving[i];
+            float value = pot_value[i] / 255.f;
+            if (p.slider) {
+                float travel = m.found ? m.travel / kf : 88;
+                float cy = (m.found ? (m.by0 + m.by1) / 2 / kf : p.y + 44) - value * travel;
+                float w = 34 * s, h = w * photo_cap->GetSize().height / photo_cap->GetSize().width;
+                shadow(p.x * s, cy * s, w, h, false);
+                image(photo_cap, p.x * s, cy * s, w, h, 0);
+            } else {
+                float r = (m.found && m.radius > 0 ? m.radius / kf : 27) * 1.16f * s;
+                float angle = m.found ? m.lo + value * (m.hi - m.lo) : -135 + value * 270;
+                shadow(p.x * s, p.y * s, 2 * r, 2 * r, true);
+                image(photo_knob, p.x * s, p.y * s, 2 * r, 2 * r, angle);
+            }
+        }
+        float r = panel_dial_r * 1.04f * s;
+        shadow(panel_dial_x * s, panel_dial_y * s, 2 * r, 2 * r, true);
+        image(photo_wheel, panel_dial_x * s, panel_dial_y * s, 2 * r, 2 * r, dial_angle != 0 ? dial_angle : 0.001f);
+    }
+
     void render_art() {
         release(art);
         if (!target || width < 8 || height < 8) return;
+        photo_shown = photo_ready();
         ID2D1BitmapRenderTarget* layer = nullptr;
         if (FAILED(target->CreateCompatibleRenderTarget(D2D1::SizeF((float)width, (float)height), &layer))) return;
         ID2D1SolidColorBrush* paint = nullptr;
         layer->CreateSolidColorBrush(D2D1::ColorF(0), &paint);
         layer->BeginDraw();
         layer->Clear(color(panel_now().panel));
+        if (photo_shown) {
+            aim_surface(sx(), 0);
+            layer->FillRectangle(D2D1::RectF(0, 0, (float)width, (float)height), photo_brush);
+        }
         float scale = art_scale();
         layer->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) * shift());
         std::vector<ID2D1Layer*> clips;
@@ -644,6 +759,7 @@ struct PanelView::Impl {
     void drop_target() {
         for (auto* l : live_layers) l->Release();
         live_layers.clear();
+        release(photo_brush); release(photo_surface); release(photo_knob); release(photo_cap); release(photo_key); release(photo_wheel);
         release(art); release(lcd); release(brush); release(target);
         hwnd_target = nullptr;
     }
@@ -679,6 +795,7 @@ struct PanelView::Impl {
             swprintf(text, 32, L"%hs", panel_colour_sets[i].name);
             AppendMenuW(colours, MF_STRING | (i == current_colours() ? MF_CHECKED : 0), colours_command + i, text);
         }
+        if (photo_available) AppendMenuW(colours, MF_STRING | (current_colours() == panel_colour_count ? MF_CHECKED : 0), colours_command + panel_colour_count, L"Photo");
         AppendMenuW(menu, MF_POPUP, (UINT_PTR)colours, L"Panel");
         if (width_request) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         if (width_request) for (int percent : scale_percents) {
@@ -858,7 +975,7 @@ struct PanelView::Impl {
     void paint() {
         make_target();
         if (!target) return;
-        if (colours_shown != current_colours()) { recolour(); render_art(); }  // chosen in any open panel
+        if (colours_shown != current_colours() || photo_shown != photo_on()) { recolour(); render_art(); }  // chosen in any open panel
         target->BeginDraw();
         target->Clear(color(panel_now().panel));
         if (art) target->DrawBitmap(art);
@@ -869,7 +986,8 @@ struct PanelView::Impl {
 
         if (getenv("OB12_PANEL_BARE")) { target->EndDraw(); return; }  // study: the art alone, for finding controls
         // Caps and knob faces move with their values; a red mark only where the art had none found.
-        draw_moving(art_scale());
+        if (photo_shown) draw_photo(s);
+        else draw_moving(art_scale());
         // Lamps: lit from the Master's LED latches. A soft glow, then the lamp, then a highlight.
         uint8_t latches[16];
         engine.leds(latches);
@@ -889,7 +1007,7 @@ struct PanelView::Impl {
         int count = sizeof panel_pots / sizeof panel_pots[0];
         for (int i = 0; i < count; i++) {
             const PanelPot& p = panel_pots[i];
-            if (moving[i].found) continue;
+            if (moving[i].found || photo_shown) continue;
             float value = pot_value[i] / 255.f;
             if (p.slider) {
                 float y = (p.y + 44 - value * 88) * s;  // the art's track is 88 units long
@@ -993,7 +1111,7 @@ struct PanelView::Impl {
             if (LOWORD(wparam) == dump_command) { self->save_dump(); return 0; }
             if (LOWORD(wparam) >= gain_command && LOWORD(wparam) <= gain_command + 24) { write_gain(LOWORD(wparam) - gain_command); return 0; }
             if (LOWORD(wparam) >= skin_command && LOWORD(wparam) < skin_command + panel_skin_count) { write_skin(LOWORD(wparam) - skin_command); return 0; }
-            if (LOWORD(wparam) >= colours_command && LOWORD(wparam) < colours_command + panel_colour_count) { write_colours(LOWORD(wparam) - colours_command); return 0; }
+            if (LOWORD(wparam) >= colours_command && LOWORD(wparam) <= colours_command + panel_colour_count) { write_colours(LOWORD(wparam) - colours_command); return 0; }
             if (LOWORD(wparam) == shot_command) { if (const char* path = getenv("OB12_PANEL_SHOT")) self->save_image(path); return 0; }
             bool listed = false;
             for (int p : scale_percents) listed |= p == percent;
@@ -1015,6 +1133,15 @@ struct PanelView::Impl {
 PanelView::PanelView(Engine& engine, const std::string& art_file) : impl(new Impl(engine)) {
     D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &impl->factory);
     impl->load(art_file);
+    {  // the photo skin's folder: beside the rom folder the art file is in
+        std::string folder = art_file.substr(0, art_file.find_last_of("\\/"));
+        folder = folder.substr(0, folder.find_last_of("\\/")) + "\\skin";
+        impl->skin_folder.assign(folder.begin(), folder.end());
+        bool all = true;
+        for (const char* name : {"surface.png", "knob.png", "slider_cap.png", "key.png", "data_wheel.png"})
+            all = all && GetFileAttributesA((folder + "\\" + name).c_str()) != INVALID_FILE_ATTRIBUTES;
+        if (all) photo_available = true;
+    }
     impl->find_moving();
     impl->find_dial();
     impl->recolour();  // after the finders: they know the parts by the art's own colours

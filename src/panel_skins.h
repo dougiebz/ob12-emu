@@ -32,5 +32,7 @@ struct PanelColours {
 constexpr PanelColours panel_colour_sets[] = {
     {"Original", 0xff2251b0, 0xffece5c6, 0},
     {"Modern dark", 0xff1b1c1f, 0xffe2e4e8, 0x2c},
+    {"Light", 0xfff0f0ec, 0xff1d1e21, 0},
+    {"Honeybee", 0xff0e0e10, 0xfff6c416, 0x2c},
 };
 constexpr int panel_colour_count = sizeof panel_colour_sets / sizeof panel_colour_sets[0];

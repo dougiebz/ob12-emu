@@ -23,6 +23,7 @@ only the link timestamps differ.
 - Slave: it allocates 12 voices, 3 per DSP, loads the DSP programs and runs the summing bus to the outputs.
 - A standalone player with a front panel (Direct2D) and a VST3 instrument (Windows x64).
 - An Audio Unit instrument for macOS (Apple Silicon and Intel), with a `.pkg` installer.
+- A VST3 instrument for macOS (Apple Silicon and Intel).
 - Known open question: at maximum Resonance the level rises more than a real unit's recording
   suggests. The firmware drives the filter, so the gap lies in undocumented DSP behaviour or the
   analog output stage. See `docs/HARDWARE.md`.
@@ -63,6 +64,14 @@ bundle's `Contents/Resources/rom`, signs ad hoc (or with `OB12_SIGN` / `OB12_INS
 runs `auval` with `--install`, and writes `build/mac/OB12-AU-<version>.pkg`, which installs to
 `/Library/Audio/Plug-Ins/Components`. The unit's flash and the panel settings live in
 `~/Library/Application Support/OB12`. The engine's few system calls are in `src/platform.h`.
+
+The VST3 for macOS is `src/ob12_vst3.cpp` with the same Cocoa panel, universal as well. It needs
+the Steinberg VST3 SDK, as on Windows:
+
+    OB12_VST3SDK=<vst3sdk folder> bash mac/build_vst3.sh <rom folder> [--install]
+
+It writes `build/mac-vst3/OB12.vst3`, signed like the component; `--install` copies it to
+`~/Library/Audio/Plug-Ins/VST3`. It shares the Audio Unit's folder in Application Support.
 
 `STATE.json` lists every gate and its pass condition. `docs/HARDWARE.md` is the full research log.
 

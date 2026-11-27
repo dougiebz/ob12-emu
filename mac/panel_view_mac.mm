@@ -1,7 +1,7 @@
 // The front panel for macOS: the same vector art, controls, LCD and lamps as panel_view.cpp, drawn
-// with Core Graphics in an NSView, and the Audio Unit's Cocoa view factory. The art handling
-// (loading, recolouring, finding the moving parts) is panel_view.cpp's, kept line for line; only
-// the drawing and the window plumbing differ.
+// with Core Graphics in an NSView, the Audio Unit's Cocoa view factory, and panel_view.h's PanelView
+// for the VST3 editor. The art handling (loading, recolouring, finding the moving parts) is
+// panel_view.cpp's, kept line for line; only the drawing and the window plumbing differ.
 #import <AppKit/AppKit.h>
 #import <AudioToolbox/AudioToolbox.h>
 #if __has_include(<AudioToolbox/AUCocoaUIView.h>)
@@ -718,13 +718,20 @@ float PanelView::output_gain() { return powf(10.f, output_gain_db() / 20.f); }
 
 @interface OB12_PANEL_CLASS : NSView
 - (instancetype)initWithMachine:(ob12mac::MachineRef)machine;
+- (float)aspect;
+// With a request set, the size menu asks the owner for the new width instead of resizing the view.
+- (void)setWidthRequest:(std::function<void(int)>)request;
 @end
 
 @implementation OB12_PANEL_CLASS {
     ob12mac::MachineRef _machine;
     std::unique_ptr<PanelArt> _art;
     NSTimer* _timer;
+    std::function<void(int)> _widthRequest;
 }
+
+- (float)aspect { return _art->aspect(); }
+- (void)setWidthRequest:(std::function<void(int)>)request { _widthRequest = std::move(request); }
 
 - (instancetype)initWithMachine:(ob12mac::MachineRef)machine {
     std::unique_ptr<PanelArt> art(new PanelArt(*machine.engine));
@@ -844,6 +851,7 @@ float PanelView::output_gain() { return powf(10.f, output_gain_db() / 20.f); }
 - (void)setScale:(NSMenuItem*)item {
     int width = std::max(min_width, PanelView::base_width * (int)item.tag / 100);
     save_width(width);
+    if (_widthRequest) { _widthRequest(width); return; }
     [self setFrameSize:NSMakeSize(width, lroundf(width / _art->aspect()))];
     [self setNeedsDisplay:YES];
 }
@@ -888,8 +896,41 @@ float PanelView::output_gain() { return powf(10.f, output_gain_db() / 20.f); }
 
 @end
 
+// ---------------------------------------------------------------- PanelView, for the VST3 editor
+
+// panel_view.h's window on macOS: the parent is the host's NSView. The view finds the art itself
+// (ob12mac::rom_folder()); the owner keeps the machine alive while the view lives.
+struct PanelView::Impl {
+    OB12_PANEL_CLASS* view = nil;
+};
+
+PanelView::PanelView(Engine& engine, const std::string&) : impl(new Impl) {
+    ob12mac::MachineRef machine;
+    machine.engine = &engine;
+    impl->view = [[OB12_PANEL_CLASS alloc] initWithMachine:machine];
+}
+PanelView::~PanelView() {
+    detach();
+    delete impl;
+}
+bool PanelView::attach(void* parent) {
+    NSView* host = (__bridge NSView*)parent;
+    if (!host || !impl->view) return false;
+    [impl->view setFrameOrigin:NSZeroPoint];
+    [host addSubview:impl->view];
+    return true;
+}
+void PanelView::detach() { [impl->view removeFromSuperview]; }
+void PanelView::resize(int width, int height) {
+    [impl->view setFrameSize:NSMakeSize(width, height)];
+    [impl->view setNeedsDisplay:YES];
+}
+float PanelView::aspect() const { return [impl->view aspect]; }
+void PanelView::on_width_request(std::function<void(int)> request) { [impl->view setWidthRequest:std::move(request)]; }
+
 // ---------------------------------------------------------------- the view factory
 
+#ifndef OB12_NO_AU_VIEW  // the VST3 bundle has no Audio Unit in it
 @interface OB12_VIEW_FACTORY : NSObject <AUCocoaUIBase>
 @end
 
@@ -913,3 +954,4 @@ float PanelView::output_gain() { return powf(10.f, output_gain_db() / 20.f); }
 }
 
 @end
+#endif

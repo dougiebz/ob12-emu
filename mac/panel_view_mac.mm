@@ -20,6 +20,7 @@
 #include <vector>
 #include "ob12_engine.h"
 #include "panel_controls.h"
+#include "panel_skins.h"
 #include "panel_view.h"
 #include "ob12_mac.h"
 
@@ -72,6 +73,24 @@ void write_gain(int db) {
     if (FILE* f = fopen(gain_file().c_str(), "w")) { fprintf(f, "%d\n", db); fclose(f); }
 }
 
+// The display and lamp colours the user chose: an index in panel_skins, kept as the gain is.
+std::atomic<int> skin_index{-1};
+std::string skin_file() { return ob12mac::support_folder(true) + "/display_skin.txt"; }
+int current_skin() {
+    int i = skin_index.load();
+    if (i < 0) {
+        i = 0;
+        if (FILE* f = fopen(skin_file().c_str(), "r")) { if (fscanf(f, "%d", &i) != 1) i = 0; fclose(f); }
+        if (i < 0 || i >= panel_skin_count) i = 0;
+        skin_index = i;
+    }
+    return i;
+}
+void write_skin(int i) {
+    skin_index = i;
+    if (FILE* f = fopen(skin_file().c_str(), "w")) { fprintf(f, "%d\n", i); fclose(f); }
+}
+
 std::string width_file() { return ob12mac::support_folder(true) + "/editor_width.txt"; }
 int load_width() {
     int width = PanelView::base_width;
@@ -111,6 +130,7 @@ struct PanelArt {
     bool lcd_valid = false;
     CGImageRef lcd_image = nullptr;
     int lcd_w = 0, lcd_h = 0;
+    int lcd_skin = 0;  // the colours the image was made in
     CGLayerRef art_layer = nullptr;
     float art_backing = 0;
 
@@ -563,13 +583,15 @@ struct PanelArt {
         if (!fresh && !lcd_valid) return;
         bool changed = fresh && memcmp(lcd_bits, lcd_shown, sizeof lcd_bits) != 0;
         if (!lcd_image || w != lcd_w || h != lcd_h) changed = true;
+        const PanelSkin& skin = panel_skins[current_skin()];
+        if (lcd_skin != current_skin()) { lcd_skin = current_skin(); changed = true; }  // chosen in any open panel
         if (changed) {
             if (fresh) memcpy(lcd_shown, lcd_bits, sizeof lcd_bits);
             std::vector<int> fx, fy;
             std::vector<float> cx, cy;
             dot_cover(w, 240, fx, cx);
             dot_cover(h, 64, fy, cy);
-            const float gap[3] = {0xea, 0xec, 0xfa}, off[3] = {0xdc, 0xdf, 0xf4}, on[3] = {0x48, 0x46, 0xc0};
+            const float* gap = skin.gap; const float* off = skin.off; const float* on = skin.on;
             std::vector<uint8_t> pixels((size_t)w * h * 4);
             for (int py = 0; py < h; py++) for (int px = 0; px < w; px++) {
                 float lit = 0, unlit = 0;
@@ -625,16 +647,17 @@ struct PanelArt {
         draw_moving(c);
         uint8_t latches[16];
         engine.leds(latches);
+        const PanelSkin& skin = panel_skins[current_skin()];
         for (const PanelLed& led : panel_leds) {
             if (!(latches[led.latch] >> led.bit & 1)) continue;
             float x = led.x * s, y = led.y * s;
             float r = led.lamp ? 5.6f : 3.1f;
             auto ellipse = [&](float cx, float cy, float rx, float ry) { CGContextFillEllipseInRect(c, CGRectMake(cx - rx, cy - ry, rx * 2, ry * 2)); };
-            CGContextSetRGBFillColor(c, 1.f, 0.15f, 0.08f, 0.28f);
+            CGContextSetRGBFillColor(c, skin.glow[0], skin.glow[1], skin.glow[2], 0.28f);
             ellipse(x, y, r * 1.6f * s, r * 1.6f * s);
-            CGContextSetRGBFillColor(c, 1.f, 0.16f, 0.1f, 1.f);
+            CGContextSetRGBFillColor(c, skin.lamp[0], skin.lamp[1], skin.lamp[2], 1.f);
             ellipse(x, y, r * s, r * s);
-            CGContextSetRGBFillColor(c, 1.f, 0.75f, 0.6f, 0.85f);
+            CGContextSetRGBFillColor(c, skin.shine[0], skin.shine[1], skin.shine[2], 0.85f);
             ellipse(x - r * 0.29f * s, y - r * 0.32f * s, r * 0.32f * s, r * 0.25f * s);
         }
         CGContextSetRGBStrokeColor(c, 0.85f, 0.1f, 0.1f, 1);
@@ -847,6 +870,14 @@ float PanelView::output_gain() { return powf(10.f, output_gain_db() / 20.f); }
     }
     NSMenuItem* gain_item = [menu addItemWithTitle:[NSString stringWithFormat:@"Output gain (now %@%d dB)", now_db ? @"+" : @"", now_db] action:nil keyEquivalent:@""];
     gain_item.submenu = gain;
+    NSMenu* skins = [[NSMenu alloc] initWithTitle:@"Display and lamps"];
+    for (int i = 0; i < panel_skin_count; i++) {
+        NSMenuItem* item = [skins addItemWithTitle:[NSString stringWithUTF8String:panel_skins[i].name] action:@selector(setSkin:) keyEquivalent:@""];
+        item.target = self;
+        item.tag = i;
+        item.state = i == current_skin() ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    [menu addItemWithTitle:@"Display and lamps" action:nil keyEquivalent:@""].submenu = skins;
     [menu addItem:[NSMenuItem separatorItem]];
     for (int percent : scale_percents) {
         NSMenuItem* item = [menu addItemWithTitle:[NSString stringWithFormat:@"%d%%", percent] action:@selector(setScale:) keyEquivalent:@""];
@@ -858,6 +889,12 @@ float PanelView::output_gain() { return powf(10.f, output_gain_db() / 20.f); }
 }
 
 - (void)setGain:(NSMenuItem*)item { write_gain((int)item.tag); }
+
+- (void)setSkin:(NSMenuItem*)item {
+    if (item.tag < 0 || item.tag >= panel_skin_count) return;
+    write_skin((int)item.tag);
+    [self setNeedsDisplay:YES];
+}
 
 - (void)setScale:(NSMenuItem*)item {
     int width = std::max(min_width, PanelView::base_width * (int)item.tag / 100);

@@ -1,9 +1,18 @@
 // OB-12 VST3 instrument: stereo out, MIDI in, the panel as editor. Written against pluginterfaces
 // alone. One COM object is both component and, through a facet, edit controller.
 // The engine runs on its own thread and fills a ring; process() only reads from the ring.
+// Windows and macOS: the few system calls and the editor's window type differ, marked below.
+#ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
 #include <mmsystem.h>
+#else
+#include <pthread.h>
+#include <sys/qos.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "ob12_mac.h"
+#endif
 #include "ob12_engine.h"
 #include "panel_view.h"
 #include "pluginterfaces/base/ipluginbase.h"
@@ -38,7 +47,9 @@ namespace {
 const int midi_params = kCountCtrlNumber;  // 130
 
 const TUID class_id = INLINE_UID(0x0B120B12, 0x6F1C4A3E, 0x9D27C5A8, 0x12DA5F70);
+#ifdef _WIN32
 HINSTANCE module_handle = nullptr;
+#endif
 const int ring_size = 1 << 15;   // frames, a power of two
 const int lead_frames = 2304;    // 48 ms in the ring
 
@@ -48,6 +59,21 @@ void copy_ascii(String128 out, const char* in) {
     out[i] = 0;
 }
 
+#ifdef _WIN32
+const char* const sep = "\\";
+const FIDString editor_window = kPlatformTypeHWND;
+bool file_exists(const std::string& path) { return GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
+void sleep_1ms() { Sleep(1); }
+
+// %LOCALAPPDATA%\OB12: the unit's flash, the editor width, the opt-in log. Empty if there is none.
+std::string user_folder(bool make) {
+    const char* base = getenv("LOCALAPPDATA");
+    if (!base) return "";
+    std::string folder = std::string(base) + "\\OB12";
+    if (make) CreateDirectoryA(folder.c_str(), nullptr);
+    return folder;
+}
+
 std::string rom_folder() {
     if (const char* env = getenv("OB12_ROM")) return env;
     char path[MAX_PATH] = {};
@@ -55,9 +81,18 @@ std::string rom_folder() {
     std::string here = path;
     here = here.substr(0, here.find_last_of("\\/"));
     std::string beside = here + "\\rom";
-    if (GetFileAttributesA((beside + "\\12cpu152-CPU-v1.52-FINAL.bin").c_str()) != INVALID_FILE_ATTRIBUTES) return beside;
+    if (file_exists(beside + "\\12cpu152-CPU-v1.52-FINAL.bin")) return beside;
     return "F:\\Claude\\OB-12\\rom";
 }
+#else
+const char* const sep = "/";
+const FIDString editor_window = kPlatformTypeNSView;
+bool file_exists(const std::string& path) { struct stat st; return stat(path.c_str(), &st) == 0; }
+void sleep_1ms() { usleep(1000); }
+// ~/Library/Application Support/OB12, and the rom folder inside the bundle: see mac/ob12_mac.h.
+std::string user_folder(bool make) { return ob12mac::support_folder(make); }
+std::string rom_folder() { return ob12mac::rom_folder(); }
+#endif
 
 // The analog output channel of the main board (service manual, "OUTPUT STEREO CHANNEL" and "ANALOG
 // OUTPUTs", sheets 1/15 and 11/15): PCM1716 DAC, 3.1 Vpp at digital full scale; an MFB low pass with
@@ -96,21 +131,24 @@ struct Instrument {
 
     bool start() {
         std::string rom = rom_folder();
-        if (GetFileAttributesA((rom + "\\12cpu152-CPU-v1.52-FINAL.bin").c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+        if (!file_exists(rom + sep + "12cpu152-CPU-v1.52-FINAL.bin")) return false;
+#ifdef _WIN32
         timeBeginPeriod(1);
+#endif
         engine.reset(new Engine(rom));
-        // The unit's memory, one for every project, as on a unit: %LOCALAPPDATA%\OB12\flash.bin.
-        if (const char* base = getenv("LOCALAPPDATA")) {
-            std::string folder = std::string(base) + "\\OB12";
-            CreateDirectoryA(folder.c_str(), nullptr);
-            engine->set_flash_file(folder + "\\flash.bin");
-        }
+        // The unit's memory, one for every project, as on a unit: flash.bin in the user folder.
+        std::string folder = user_folder(true);
+        if (!folder.empty()) engine->set_flash_file(folder + sep + "flash.bin");
         feeder = std::thread([this]() {
+#ifdef __APPLE__
+            pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+            pthread_setname_np("OB-12 engine");
+#endif
             std::vector<int32_t> block(240 * 2);
             while (!stop) {
                 uint32_t fill = written.load(std::memory_order_relaxed) - read.load(std::memory_order_acquire);
                 bool ready = engine->sounding_ready();
-                if (ready && fill >= (uint32_t)lead_frames) { Sleep(1); continue; }
+                if (ready && fill >= (uint32_t)lead_frames) { sleep_1ms(); continue; }
                 engine->run(block.data(), 240);
                 if (!ready) continue;
                 uint32_t w = written.load(std::memory_order_relaxed);
@@ -125,7 +163,9 @@ struct Instrument {
         return true;
     }
     ~Instrument() {
+#ifdef _WIN32
         timeEndPeriod(1);
+#endif
         stop = true;
         if (feeder.joinable()) feeder.join();
         if (getenv("OB12_VST_LOG")) printf("written %u read %u underruns %ld\n", written.load(), read.load(), underruns.load());
@@ -146,7 +186,7 @@ struct Instrument {
             bool held = false;
             while (position >= 1) {
                 while (!pull()) {
-                    if (wait && engine->sounding_ready()) { Sleep(1); continue; }
+                    if (wait && engine->sounding_ready()) { sleep_1ms(); continue; }
                     held = true;
                     break;
                 }
@@ -175,8 +215,8 @@ static void trace(const char* format, ...) {
     fflush(f);
 }
 
-// Diagnostic: what the host sends, the first 2000 lines, in %LOCALAPPDATA%\OB12\midi_log.txt.
-// Written only when that folder holds a file named midi_log.on.
+// Diagnostic: what the host sends, the first 2000 lines, in midi_log.txt in the user folder
+// (%LOCALAPPDATA%\OB12). Written only when that folder holds a file named midi_log.on.
 static FILE* midi_log() {
     static std::mutex lock;
     std::lock_guard<std::mutex> hold(lock);
@@ -184,11 +224,9 @@ static FILE* midi_log() {
     static bool tried = false;
     if (!tried) {
         tried = true;
-        if (const char* base = getenv("LOCALAPPDATA")) {
-            std::string folder = std::string(base) + "\\OB12";
-            if (GetFileAttributesA((folder + "\\midi_log.on").c_str()) != INVALID_FILE_ATTRIBUTES)
-                f = fopen((folder + "\\midi_log.txt").c_str(), "w");
-        }
+        std::string folder = user_folder(false);
+        if (!folder.empty() && file_exists(folder + sep + "midi_log.on"))
+            f = fopen((folder + sep + "midi_log.txt").c_str(), "w");
     }
     static int lines = 0;
     // Past the limit the file stays open (another thread may hold it) but takes no more.
@@ -200,11 +238,9 @@ constexpr int min_editor_width = 600;
 
 // The chosen size is the user's, so it lives per user, not in the project.
 static std::string editor_width_file(bool make_folder) {
-    const char* base = getenv("LOCALAPPDATA");
-    if (!base) return "";
-    std::string folder = std::string(base) + "\\OB12";
-    if (make_folder) CreateDirectoryA(folder.c_str(), nullptr);
-    return folder + "\\editor_width.txt";
+    std::string folder = user_folder(make_folder);
+    if (folder.empty()) return "";
+    return folder + sep + "editor_width.txt";
 }
 
 static int load_editor_width() {
@@ -234,7 +270,7 @@ public:
     }
     uint32 PLUGIN_API addRef() override { return ++refs; }
     uint32 PLUGIN_API release() override { uint32 n = --refs; trace("editor %p release -> %u", this, n); if (!n) delete this; return n; }
-    tresult PLUGIN_API isPlatformTypeSupported(FIDString type) override { return !strcmp(type, kPlatformTypeHWND) ? kResultTrue : kResultFalse; }
+    tresult PLUGIN_API isPlatformTypeSupported(FIDString type) override { return !strcmp(type, editor_window) ? kResultTrue : kResultFalse; }
     tresult PLUGIN_API attached(void* parent, FIDString) override { trace("editor %p attached parent %p", this, parent); return view.attach(parent) ? kResultOk : kResultFalse; }
     tresult PLUGIN_API removed() override { trace("editor %p removed", this); view.detach(); return kResultOk; }
     tresult PLUGIN_API onWheel(float) override { return kResultFalse; }
@@ -507,7 +543,7 @@ private:
     double rate = 48000;
 };
 
-Editor::Editor(Plugin& p, Engine& engine) : owner(p), view(engine, rom_folder() + "\\panel.ob12p") {
+Editor::Editor(Plugin& p, Engine& engine) : owner(p), view(engine, rom_folder() + sep + "panel.ob12p") {
     static_cast<IComponent&>(owner).addRef();
     size.right = load_editor_width();
     size.bottom = (int)std::lround(size.right / view.aspect());
@@ -580,6 +616,7 @@ Factory factory;
 }  // namespace
 
 extern "C" {
+#ifdef _WIN32
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) module_handle = instance;
     return TRUE;
@@ -587,4 +624,10 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
 __declspec(dllexport) bool PLUGIN_API InitDll() { return true; }
 __declspec(dllexport) bool PLUGIN_API ExitDll() { return true; }
 __declspec(dllexport) IPluginFactory* PLUGIN_API GetPluginFactory() { return &factory; }
+#else
+// The bundle's entry points on macOS; the argument is the host's CFBundleRef for it.
+__attribute__((visibility("default"))) bool bundleEntry(void*) { return true; }
+__attribute__((visibility("default"))) bool bundleExit() { return true; }
+__attribute__((visibility("default"))) IPluginFactory* PLUGIN_API GetPluginFactory() { return &factory; }
+#endif
 }

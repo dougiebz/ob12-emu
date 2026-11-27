@@ -32,6 +32,7 @@ template <class T> void release(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
 struct Run {
     uint32_t argb;
+    uint32_t art_argb = 0;  // as the art file has it: recolour() starts from this
     uint8_t mode;
     float width;
     std::vector<uint8_t> kinds;
@@ -59,6 +60,7 @@ constexpr int syx_command = 1500;    // load a .syx or .mid into MIDI IN, as a s
 constexpr int factory_command = 1501;  // forget the stored memory
 constexpr int gain_command = 1600;     // plus 0-24: output gain in dB
 constexpr int skin_command = 1700;     // plus the index in panel_skins
+constexpr int colours_command = 1800;  // plus the index in panel_colour_sets
 constexpr int dump_command = 1502;     // save what MIDI OUT sent as system exclusive (a bulk dump)   // hidden: save the panel to OB12_PANEL_SHOT as PNG
 constexpr int scale_percents[] = {50, 67, 75, 100, 125, 150, 200};
 
@@ -67,7 +69,7 @@ D2D1_COLOR_F color(uint32_t argb) {
 }
 
 // The unit's colours, from Thor's photos: a royal blue panel, cream print, black knobs and keys.
-const uint32_t panel_blue = 0xff2251b0, panel_cream = 0xffece5c6;
+// They are panel_colour_sets[0]; the menu offers others, see panel_now() below.
 
 const wchar_t* class_name = L"OB12PanelView";
 
@@ -112,6 +114,28 @@ void write_skin(int i) {
     skin_index = i;
     if (FILE* f = fopen(skin_file(true).c_str(), "w")) { fprintf(f, "%d\n", i); fclose(f); }
 }
+
+// The panel's own colours, chosen and kept the same way.
+std::atomic<int> colours_index{-1};
+std::string colours_file(bool make_folder) {
+    std::string name = skin_file(make_folder);
+    return name.empty() ? name : name.substr(0, name.size() - strlen("display_skin.txt")) + "panel_colours.txt";
+}
+int current_colours() {
+    int i = colours_index.load();
+    if (i < 0) {
+        i = 0;
+        if (FILE* f = fopen(colours_file(false).c_str(), "r")) { if (fscanf(f, "%d", &i) != 1) i = 0; fclose(f); }
+        if (i < 0 || i >= panel_colour_count) i = 0;
+        colours_index = i;
+    }
+    return i;
+}
+void write_colours(int i) {
+    colours_index = i;
+    if (FILE* f = fopen(colours_file(true).c_str(), "w")) { fprintf(f, "%d\n", i); fclose(f); }
+}
+const PanelColours& panel_now() { return panel_colour_sets[current_colours()]; }
 const UINT_PTR frame_timer = 1;
 
 }  // namespace
@@ -170,6 +194,7 @@ struct PanelView::Impl {
             }
         }
         fix_art();
+        for (Run& r : runs) r.art_argb = r.argb;
     }
 
     // A gradient band (mode 1) is drawn without antialiasing: the bands then tile without the half
@@ -181,9 +206,13 @@ struct PanelView::Impl {
     }
 
     // The art is printed black on grey; the unit is cream on blue with black controls.
+    int colours_shown = 0;  // the panel colours the runs are in
     void recolour() {
         const float k = art_w / panel_frame_w;
+        colours_shown = current_colours();
+        const int lift = panel_now().lift;
         for (Run& r : runs) {
+            r.argb = r.art_argb;
             if (r.mode >= 4 || r.points.empty()) continue;
             int cr = (r.argb >> 16) & 255, cg = (r.argb >> 8) & 255, cb = r.argb & 255;
             if (std::abs(cr - cg) > 12 || std::abs(cg - cb) > 12) continue;  // LEDs and anything coloured
@@ -197,15 +226,16 @@ struct PanelView::Impl {
             if (r.argb == 0xffbcbec0 && r.mode == 2 && w < 30 && r.moving) { r.argb = a | 0xd6d6d4; continue; }  // its light fill
             if (v > 0xf0 && figures == 1 && w < 1 && h > 40) { r.argb = a | 0x0c0c0e; continue; }  // a slot's highlight: black on the unit
             if (v > 0xf0) { r.argb = a | 0xdcdcd8; continue; }
-            if (v < 0x40 && r.mode == 1 && !r.moving && w < 8 && h < 3) { r.argb = a | (panel_cream & 0xffffff); continue; }  // a slider's tick  // index lines and highlights on caps and knobs
+            if (v < 0x40 && r.mode == 1 && !r.moving && w < 8 && h < 3) { r.argb = a | (panel_now().print & 0xffffff); continue; }  // a slider's tick  // index lines and highlights on caps and knobs
             if (v < 0x40 && r.mode != 1) {  // print; mode 1 is a gradient band, shading
-                if (r.mode == 3 && figures >= 60) { r.argb = a | 0x3a3a3c; continue; }  // a knob's knurled ring
+                if (r.mode == 3 && figures >= 60) { int g = 0x3a + lift; r.argb = a | (uint32_t)(g << 16 | g << 8 | (g + 2)); continue; }  // a knob's knurled ring
                 bool plain_block = r.mode != 3 && r.kinds.size() <= 6 && (w > 40 || h > 40);  // slots, the LCD bezel
-                r.argb = plain_block ? (a | 0x0c0c0e) : (a | (panel_cream & 0xffffff));
+                r.argb = plain_block ? (a | 0x0c0c0e) : (a | (panel_now().print & 0xffffff));
                 continue;
             }
             int d = 0x12 + std::max(0, v - 0x30) * 30 / 100;  // greys of knobs, caps and keys, kept as shading on black
             if (d > 0x58) d = 0x58;
+            d += lift;
             r.argb = a | (uint32_t)(d << 16 | d << 8 | d);
         }
     }
@@ -418,7 +448,7 @@ struct PanelView::Impl {
             // On the unit a slider is a plain black slit: cover the art's drawn slot frame (x +-3.7, the
             // art's slot from y -43.7, carried down to the bottom tick) with the panel and lay the slit.
             float top = p.y - 44.6f, bottom = p.y + 81;
-            paint->SetColor(color(panel_blue));
+            paint->SetColor(color(panel_now().panel));
             target->FillRectangle(D2D1::RectF((p.x - 5.2f) * f, top * f, (p.x + 5.2f) * f, (bottom + 0.9f) * f), paint);
             paint->SetColor(color(0xff0c0c0e));
             target->FillRectangle(D2D1::RectF((p.x - 0.9f) * f, (p.y - 43.6f) * f, (p.x + 0.8f) * f, (bottom - 2.1f) * f), paint);
@@ -514,7 +544,7 @@ struct PanelView::Impl {
         ID2D1SolidColorBrush* paint = nullptr;
         layer->CreateSolidColorBrush(D2D1::ColorF(0), &paint);
         layer->BeginDraw();
-        layer->Clear(color(panel_blue));
+        layer->Clear(color(panel_now().panel));
         float scale = art_scale();
         layer->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) * shift());
         std::vector<ID2D1Layer*> clips;
@@ -552,7 +582,7 @@ struct PanelView::Impl {
         t->SetTransform(shift());
         auto P = [&](float x, float y) { return D2D1::Point2F(x * s, y * s); };
         const float x0 = -226, x1 = -12, line = 2.7f * s;
-        paint->SetColor(color(panel_cream));
+        paint->SetColor(color(panel_now().print));
         struct Box { float y0, y1, bar; bool title_top; const wchar_t* title; };
         const Box boxes[] = {{20, 230, 38, true, L"WHEEL MODE"}, {250, 440, 422, false, L"KEYBOARD SENSE"}, {460, 667, 649, false, L"RIBBON"}};
         IDWriteFactory* dw = nullptr;
@@ -583,7 +613,7 @@ struct PanelView::Impl {
             if (led.x >= 0 || led.lamp) continue;
             paint->SetColor(color(0xff0c0c0e));
             t->FillEllipse(D2D1::Ellipse(P(led.x, led.y), 3.4f * s, 3.4f * s), paint);
-            paint->SetColor(color(panel_cream));
+            paint->SetColor(color(panel_now().print));
             t->DrawEllipse(D2D1::Ellipse(P(led.x, led.y), 3.6f * s, 3.6f * s), paint, 0.9f * s);
         }
         for (const PanelKey& k : panel_keys) {  // black keys like the art's
@@ -643,6 +673,13 @@ struct PanelView::Impl {
             AppendMenuW(skins, MF_STRING | (i == current_skin() ? MF_CHECKED : 0), skin_command + i, text);
         }
         AppendMenuW(menu, MF_POPUP, (UINT_PTR)skins, L"Display and lamps");
+        HMENU colours = CreatePopupMenu();
+        for (int i = 0; i < panel_colour_count; i++) {
+            wchar_t text[32];
+            swprintf(text, 32, L"%hs", panel_colour_sets[i].name);
+            AppendMenuW(colours, MF_STRING | (i == current_colours() ? MF_CHECKED : 0), colours_command + i, text);
+        }
+        AppendMenuW(menu, MF_POPUP, (UINT_PTR)colours, L"Panel");
         if (width_request) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         if (width_request) for (int percent : scale_percents) {
             wchar_t text[16];
@@ -821,8 +858,9 @@ struct PanelView::Impl {
     void paint() {
         make_target();
         if (!target) return;
+        if (colours_shown != current_colours()) { recolour(); render_art(); }  // chosen in any open panel
         target->BeginDraw();
-        target->Clear(color(panel_blue));
+        target->Clear(color(panel_now().panel));
         if (art) target->DrawBitmap(art);
         float s = sx();
         target->SetTransform(shift());  // all below in frame units from the art's origin; Panel C at x < 0
@@ -955,6 +993,7 @@ struct PanelView::Impl {
             if (LOWORD(wparam) == dump_command) { self->save_dump(); return 0; }
             if (LOWORD(wparam) >= gain_command && LOWORD(wparam) <= gain_command + 24) { write_gain(LOWORD(wparam) - gain_command); return 0; }
             if (LOWORD(wparam) >= skin_command && LOWORD(wparam) < skin_command + panel_skin_count) { write_skin(LOWORD(wparam) - skin_command); return 0; }
+            if (LOWORD(wparam) >= colours_command && LOWORD(wparam) < colours_command + panel_colour_count) { write_colours(LOWORD(wparam) - colours_command); return 0; }
             if (LOWORD(wparam) == shot_command) { if (const char* path = getenv("OB12_PANEL_SHOT")) self->save_image(path); return 0; }
             bool listed = false;
             for (int p : scale_percents) listed |= p == percent;

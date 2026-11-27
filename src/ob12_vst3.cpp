@@ -291,13 +291,13 @@ public:
         if (!r) return kInvalidArgument;
         int w = std::max(min_editor_width, r->getWidth());
         r->right = r->left + w;
-        r->bottom = r->top + (int)std::lround(w / view.aspect());
+        r->bottom = r->top + (int)std::lround(w / view.aspect()) + view.extra_height();
         return kResultTrue;
     }
 
 private:
     void request_width(int width) {
-        ViewRect r{0, 0, width, (int)std::lround(width / view.aspect())};
+        ViewRect r{0, 0, width, (int)std::lround(width / view.aspect()) + view.extra_height()};
         if (!frame || frame->resizeView(this, &r) != kResultOk) return;
         if (size.getWidth() != width) onSize(&r);  // not every host calls back
     }
@@ -546,7 +546,7 @@ private:
 Editor::Editor(Plugin& p, Engine& engine) : owner(p), view(engine, rom_folder() + sep + "panel.ob12p") {
     static_cast<IComponent&>(owner).addRef();
     size.right = load_editor_width();
-    size.bottom = (int)std::lround(size.right / view.aspect());
+    size.bottom = (int)std::lround(size.right / view.aspect()) + view.extra_height();
     view.on_width_request([this](int width) { request_width(width); });
 }
 Editor::~Editor() {

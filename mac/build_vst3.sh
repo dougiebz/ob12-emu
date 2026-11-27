@@ -63,7 +63,7 @@ CXXFLAGS="$ARCH -std=c++17 -O3 -DNDEBUG -w -fvisibility=hidden -fvisibility-inli
 CORE="-I$ROOT/src/shim -I$ROOT/src/f2mc16 -I$ROOT/src -I$OUT/gen -include emu.h"
 PLUG="-I$ROOT/src -I$ROOT/mac -I$SDKV"
 # The panel's Objective-C classes get their own names: a host may load the Audio Unit as well.
-PANEL="-fobjc-arc -DOB12_NO_AU_VIEW -DOB12_PANEL_CLASS=OB12_PanelView_VST3_0A00"
+PANEL="-fobjc-arc -DOB12_NO_AU_VIEW -DOB12_PANEL_CLASS=OB12_PanelView_VST3_0A00 -DOB12_LCD_CLASS=OB12_LCDView_VST3_0A00"
 "$CXX" $CXXFLAGS $CORE -c "$ROOT/src/f2mc16/f2mc16.cpp"                     -o "$OUT/obj/f2mc16.o" &
 "$CXX" $CXXFLAGS $CORE -c "$ROOT/src/tms57070/tms57070.cpp"                 -o "$OUT/obj/tms57070.o" &
 "$CXX" $CXXFLAGS $CORE -c "$ROOT/src/ob12_engine.cpp"                       -o "$OUT/obj/ob12_engine.o" &

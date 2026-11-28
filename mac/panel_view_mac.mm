@@ -1123,6 +1123,7 @@ struct PanelArt {
         const float tw = 108, th = 62;
         int panels = panel_colour_count + (photo_available ? 1 : 0);
         for (int i = 0; i < panels; i++) {
+            const float tw = std::min(108.f, 606.f / panels - 12);  // the row keeps clear of the right-hand column
             float x = 22 + i * (tw + 12), y = 54;
             bool photo = i == panel_colour_count;
             const PanelColours& set = panel_colour_sets[photo ? 0 : i];
@@ -1143,7 +1144,7 @@ struct PanelArt {
             stroke_round(c, box(x + 6, y + 6, tw - 12, th - 26), 3 * u);
             int g = 0x14 + set.lift;
             for (int k = 0; k < 3; k++) {  // three knobs, as the panel wears them
-                float ax = (x + 26 + k * 28) * u, ay = (y + 24) * u;
+                float ax = (x + tw * (0.24f + 0.26f * k)) * u, ay = (y + 24) * u;
                 if (images) draw_sprite(c, photo_knob, ax, ay, 18 * u, 18 * u, 0);
                 else {
                     CGContextSetRGBFillColor(c, g / 255.f, g / 255.f, (g + 2) / 255.f, 1);

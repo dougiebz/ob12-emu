@@ -15,6 +15,6 @@ constexpr PanelCredit panel_credits[] = {
     {"dougiebz", "github.com/dougiebz", "macOS VST3; display, lamp and panel colors; photo skin; preferences page; keyboard section; file checks; idle-host fix."},
     {"R. Belmont", "github.com/mamedev/mame", "The F2MC-16 CPU core, from MAME (BSD-3-Clause)."},
     {"Adafruit Industries", "github.com/adafruit/Adafruit-GFX-Library", "The 5x7 display glyphs, from the Adafruit GFX Library (BSD)."},
-    {"Viscount International", "", "The OB-12's firmware, which this program runs and which is no part of its source. Copyright of its owner."},
     {"License", "github.com/Tuth/ob12-emu", "GPL-3.0; the third-party parts keep their own. Not affiliated with Viscount or with the owners of the Oberheim name."},
+    {"Viscount International", "", "The OB-12's firmware, which this program runs and which is no part of its source. Copyright of its owner."},
 };

@@ -74,6 +74,20 @@ static void test_editor() {
     uint32_t aw = 1000, ah = 1000;
     gui->adjust_size(plugin, &aw, &ah);
     printf("a 1000 x 1000 drag is adjusted to %u x %u\n", aw, ah);
+    // A host that never asks adjust_size and sets what the drag gave: wider only, then taller only.
+    for (int pass = 0; pass < 2; pass++) {
+        gui->get_size(plugin, &w, &h);
+        uint32_t sw = pass ? w : w + 300, sh = pass ? h + 200 : h;
+        int before = requests;
+        calls_back = false;
+        gui->set_size(plugin, sw, sh);
+        RECT rc;
+        GetClientRect(child, &rc);
+        uint32_t nw = 0, nh = 0;
+        gui->get_size(plugin, &nw, &nh);
+        printf("host sets %u x %u from %u x %u: view %u x %u, window %ld x %ld, %d request\n", sw, sh, w, h, nw, nh, rc.right, rc.bottom, requests - before);
+    }
+    calls_back = true;
     if (const char* p = getenv("OB12_PANEL_SHOT_PERCENT")) SendMessageW(child, WM_COMMAND, 1000 + atoi(p), 0);
     if (getenv("OB12_PANEL_SHOT")) SendMessageW(child, WM_COMMAND, 1999, 0);  // the panel saves itself, off screen
     SendMessageW(child, WM_COMMAND, 1000 + 75, 0);

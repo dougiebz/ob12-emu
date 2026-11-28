@@ -323,7 +323,20 @@ bool gui_adjust_size(const clap_plugin_t* plugin, uint32_t* width, uint32_t* hei
 bool gui_set_size(const clap_plugin_t* plugin, uint32_t width, uint32_t height) {
     Plugin& p = self(plugin);
     if (!p.view) return false;
-    p.set_size(p.from_host(width), p.from_host(height));
+    // A host should come here with a size from adjust_size. One that lets its window be dragged freely
+    // does not: the panel keeps its shape, taking the width when that changed and the height otherwise,
+    // and the host is asked for the window that fits.
+    uint32_t w = p.from_host(width), h = p.from_host(height);
+    if (std::abs((long)h - (long)p.height_for(w)) > 2) {
+        if (w == p.width) w = (uint32_t)std::lround(((long)h - (long)(p.height_for(w) - (uint32_t)std::lround(w / p.view->aspect()))) * p.view->aspect());
+        w = std::clamp<uint32_t>(w, min_editor_width, 6000);
+        h = p.height_for(w);
+        p.set_size(w, h);
+        p.host_set_size = false;
+        if (p.host_gui) p.host_gui->request_resize(p.host, p.to_host(w), p.to_host(h));
+        return true;
+    }
+    p.set_size(w, h);
     p.host_set_size = true;
     p.check_host_units();
     return true;

@@ -10,7 +10,7 @@ as pull requests 4, 5 and 6.
 - **Display and lamps:** Original, four OLED colors (green, amber, red, white) and LCD green.
 - **Panel colors:** Original, Modern dark, Light, Honeybee, Redline.
 - **Photo panel:** surface, knobs, slider caps and keys drawn from images in an optional `skin` folder beside the `rom`
-  folder. The images are not in this repository.
+  folder. The images are in [`skin/`](skin/), with where to copy them.
 - **Keyboard section:** pitch and modulation wheels, the ribbon keys and 49 keys under the panel, switched on the
   preferences page.
 - **Preferences page:** panel, display, output gain, size, keyboard section, the sysex and memory actions, and the

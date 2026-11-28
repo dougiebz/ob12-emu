@@ -161,7 +161,7 @@ struct PanelView::Impl {
     std::vector<ID2D1Layer*> live_layers;
     int drag_pot = -1, drag_start_y = 0, drag_start_value = 0, down_key = -1;
     bool drag_dial = false;
-    float dial_grab = 0, dial_rest = 0;  // mouse angle at the last move, degrees not yet a detent
+    float dial_grab = 0, dial_rest = 0;  // mouse height at the last move (frame units), degrees not yet a detent
     uint8_t lcd_bits[30 * 64];
 
     explicit Impl(Engine& e) : engine(e) {
@@ -936,21 +936,19 @@ struct PanelView::Impl {
         }
         if (hypotf(fx - panel_dial_x, fy - panel_dial_y) < panel_dial_r) {
             drag_dial = true;
-            dial_grab = atan2f(fx - panel_dial_x, -(fy - panel_dial_y)) * 180 / 3.14159265f;
+            dial_grab = fy;
             dial_rest = 0;
         }
     }
 
-    // The dial turns with the mouse around its centre, all the way round; every 15 degrees is one
-    // encoder detent, clockwise up.
+    // The dial is dragged up and down, as the knobs are: up turns it clockwise, value up. Every 15
+    // degrees is one encoder detent, and 10 frame units of travel are one detent at any size.
     void mouse_move(int x, int y) {
         if (drag_pot >= 0) set_pot(drag_pot, drag_start_value + (drag_start_y - y) * 256 / std::max(60, height / 3));
         if (drag_dial) {
             float s = sx();
-            float a = atan2f((x - left()) / s - panel_dial_x, -(y / s - panel_dial_y)) * 180 / 3.14159265f;
-            float d = a - dial_grab;
-            if (d > 180) d -= 360;
-            if (d < -180) d += 360;
+            float a = y / s;
+            float d = (dial_grab - a) * 1.5f;
             dial_grab = a;
             dial_angle += d;
             dial_rest += d;

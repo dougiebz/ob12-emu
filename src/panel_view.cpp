@@ -1509,14 +1509,23 @@ struct PanelView::Impl {
         }
 
         // The keyboard section under the panel.
-        text(head, L"KEYBOARD SECTION", rx, 150, 150, 12, dim);
-        for (int i = 0; i < 2; i++) {
-            float x = rx + 150 + i * 62;
-            bool on = (bottom_on() ? 1 : 0) == i;
+        // A checkbox, a row below the sizes; its name is part of it.
+        {
+            const float cy = 172;
+            bool on = bottom_on();
+            D2D1_ROUNDED_RECT tick = D2D1::RoundedRect(box(rx, cy, 14, 14), 2.5f * u, 2.5f * u);
             brush->SetColor(color(on ? accent : 0xff2f3136));
-            target->FillRoundedRectangle(D2D1::RoundedRect(box(x, 145, 56, 22), 3 * u, 3 * u), brush);
-            text(label, i ? L"On" : L"Off", x, 145, 56, 22, on ? 0xff141518 : ink);
-            prefs_hits.push_back({box(x, 145, 56, 22), 5, i});
+            target->FillRoundedRectangle(tick, brush);
+            if (on) {
+                brush->SetColor(color(0xff141518));
+                target->DrawLine(D2D1::Point2F((rx + 3.2f) * u, (cy + 7.4f) * u), D2D1::Point2F((rx + 6) * u, (cy + 10.2f) * u), brush, 1.8f * u);
+                target->DrawLine(D2D1::Point2F((rx + 6) * u, (cy + 10.2f) * u), D2D1::Point2F((rx + 11) * u, (cy + 3.8f) * u), brush, 1.8f * u);
+            } else {
+                brush->SetColor(color(0xff5a5d65));
+                target->DrawRoundedRectangle(tick, brush, 1.f * u);
+            }
+            text(head, L"KEYBOARD SECTION", rx + 22, cy + 2, 150, 12, on ? ink : dim);
+            prefs_hits.push_back({box(rx - 4, cy - 4, 150, 22), 5, on ? 0 : 1});
         }
 
         // The rest of the menu: files into and out of the unit's MIDI, its memory, and the about page.

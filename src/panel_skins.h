@@ -37,6 +37,6 @@ constexpr PanelColours panel_colour_sets[] = {
     {"Modern dark", 0xff1b1c1f, 0xffe2e4e8, 0x2c},
     {"Light", 0xfff0f0ec, 0xff1d1e21, 0},
     {"Honeybee", 0xff0e0e10, 0xfff6c416, 0x2c},
-    {"Redline", 0xff0c0c0e, 0xffff3424, 0x2c},
+    {"Redline", 0xff0c0c0e, 0xffc94a42, 0x2c},  // a soft red: the full lamp red glared as print
 };
 constexpr int panel_colour_count = sizeof panel_colour_sets / sizeof panel_colour_sets[0];

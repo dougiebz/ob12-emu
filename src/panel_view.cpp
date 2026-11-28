@@ -732,13 +732,13 @@ struct PanelView::Impl {
     // order of rows, closed up: the rows' heights go through the tables below.
     void spot(float& x, float& y) const {
         if (x >= 0 || !bottom_on()) return;
-        static const float f1[] = {20, 38, 82, 96, 111, 150, 230}, t1[] = {30, 46, 57, 59, 70, 94, 112};
+        static const float f1[] = {20, 38, 82, 96, 100, 111, 150, 230}, t1[] = {30, 46, 54, 56, 67, 67, 95, 112};  // the two lamps under their names
         static const float f2[] = {250, 340, 372, 422, 440}, t2[] = {118, 140, 161, 182, 200};
         static const float f3[] = {460, 560, 592, 667}, t3[] = {214, 238, 259, 275};
         const float* f = f3;
         const float* t = t3;
         int n = 4;
-        if (y < 240) { f = f1; t = t1; n = 7; } else if (y < 450) { f = f2; t = t2; n = 5; }
+        if (y < 240) { f = f1; t = t1; n = 8; } else if (y < 450) { f = f2; t = t2; n = 5; }
         float out = t[n - 1];
         for (int i = 0; i + 1 < n; i++)
             if (y <= f[i + 1]) { out = t[i] + (y - f[i]) * (t[i + 1] - t[i]) / (f[i + 1] - f[i]); break; }
@@ -795,6 +795,24 @@ struct PanelView::Impl {
             t->FillEllipse(D2D1::Ellipse(P(k.x, k.y), 21 * s, 12 * s), paint);
             paint->SetColor(color(0xff3a3a3e));
             t->FillEllipse(D2D1::Ellipse(P(k.x - 3, k.y - 4), 13 * s, 5 * s), paint);
+        }
+        if (bottom_on()) {
+            // As on the unit: a line joins the ribbon's two keys and runs on from HOLD, round the
+            // corner, to the ribbon's end; the model's name stands under the ribbon.
+            const float ky = panel_frame_h + 238, ry = panel_frame_h + 319;
+            paint->SetColor(color(panel_now().print));
+            t->DrawLine(P(366 + 24, ky), P(457 - 24, ky), paint, line * 0.7f);
+            t->DrawLine(P(457 + 24, ky), P(534, ky), paint, line * 0.7f);
+            t->DrawLine(P(534, ky), P(534, ry), paint, line * 0.7f);
+            t->DrawLine(P(534, ry), P(509, ry), paint, line * 0.7f);
+            IDWriteTextFormat* name = nullptr;
+            if (dw) dw->CreateTextFormat(L"Times New Roman", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 62 * s, L"", &name);
+            if (name) {
+                name->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                name->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                t->DrawText(L"OB•12", 5, name, D2D1::RectF(250 * s, (panel_frame_h + 350) * s, 540 * s, (panel_frame_h + 428) * s), paint);
+                name->Release();
+            }
         }
         if (label) label->Release();
         if (title) title->Release();

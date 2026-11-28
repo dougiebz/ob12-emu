@@ -18,6 +18,7 @@
 #include <vector>
 #include "ob12_engine.h"
 #include "panel_controls.h"
+#include "panel_about.h"
 #include "panel_skins.h"
 #include "panel_view.h"
 #pragma comment(lib, "d2d1.lib")
@@ -105,8 +106,8 @@ std::string skin_file(bool make_folder) {
 int current_skin() {
     int i = skin_index.load();
     if (i < 0) {
-        i = 0;
-        if (FILE* f = fopen(skin_file(false).c_str(), "r")) { if (fscanf(f, "%d", &i) != 1) i = 0; fclose(f); }
+        i = panel_skin_first;
+        if (FILE* f = fopen(skin_file(false).c_str(), "r")) { if (fscanf(f, "%d", &i) != 1) i = panel_skin_first; fclose(f); }
         if (i < 0 || i >= panel_skin_count) i = 0;
         skin_index = i;
     }
@@ -1311,11 +1312,52 @@ struct PanelView::Impl {
         target->DrawEllipse(D2D1::Ellipse(c, r * 0.44f, r * 0.44f), brush, r * 0.24f);
     }
 
+    // The about page, in place of the preferences page: the version, and who made what.
+    bool about_open = false;
+    void draw_about() {
+        const float u = width / 1000.f;
+        IDWriteFactory* dw = nullptr;
+        DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)&dw);
+        IDWriteTextFormat* title = nullptr, *name = nullptr, *body = nullptr, *label = nullptr;
+        if (dw) {
+            dw->CreateTextFormat(L"Arial", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15 * u, L"", &title);
+            dw->CreateTextFormat(L"Arial", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 8.5f * u, L"", &name);
+            dw->CreateTextFormat(L"Arial", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 8.5f * u, L"", &body);
+            dw->CreateTextFormat(L"Arial", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_CONDENSED, 8 * u, L"", &label);
+            if (label) { label->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER); label->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); }
+        }
+        auto box = [&](float x, float y, float w, float h) { return D2D1::RectF(x * u, y * u, (x + w) * u, (y + h) * u); };
+        auto text = [&](IDWriteTextFormat* f, const char* str, float x, float y, float w, float h, uint32_t argb) {
+            if (!f) return;
+            wchar_t wide[256];
+            swprintf(wide, 256, L"%hs", str);
+            brush->SetColor(color(argb));
+            target->DrawText(wide, (UINT32)wcslen(wide), f, box(x, y, w, h), brush);
+        };
+        const uint32_t ink = 0xffe6e7ea, dim = 0xff8d9097, accent = 0xfff6c416;
+        char version[64];
+        snprintf(version, sizeof version, "version %s", panel_version);
+        text(title, "About OB-12", 22, 10, 400, 22, ink);
+        text(name, version, 150, 16, 300, 12, dim);
+        float y = 44;
+        for (const PanelCredit& c : panel_credits) {
+            text(name, c.who, 22, y, 150, 12, accent);
+            text(body, c.what, 172, y, 810, 12, ink);
+            y += 17;
+        }
+        brush->SetColor(color(accent));
+        target->FillRoundedRectangle(D2D1::RoundedRect(box(868, 176, 110, 30), 4 * u, 4 * u), brush);
+        text(label, "BACK", 868, 176, 110, 30, 0xff141518);
+        prefs_hits.push_back({box(868, 176, 110, 30), 10, 0});
+        release(title); release(name); release(body); release(label); release(dw);
+    }
+
     void draw_prefs() {
         prefs_hits.clear();
         const float u = width / 1000.f;
         target->SetTransform(D2D1::Matrix3x2F::Identity());
         target->Clear(D2D1::ColorF(0x141518));
+        if (about_open) { draw_about(); return; }
         IDWriteFactory* dw = nullptr;
         DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)&dw);
         IDWriteTextFormat* title = nullptr, *head = nullptr, *label = nullptr;
@@ -1338,6 +1380,9 @@ struct PanelView::Impl {
             target->DrawRoundedRectangle(D2D1::RoundedRect(box(x - 2, y - 2, w + 4, h + 4), 5 * u, 5 * u), brush, (on ? 2.2f : 1.f) * u);
         };
         text(title, L"OB-12  Preferences", 22, 10, 400, 22, ink);
+        wchar_t version[64];
+        swprintf(version, 64, L"version %hs", panel_version);
+        text(head, version, 190, 16, 300, 12, dim);
 
         // The panel: its colours, and the photo skin when its images are there.
         text(head, L"PANEL", 22, 38, 200, 12, dim);
@@ -1440,6 +1485,22 @@ struct PanelView::Impl {
             prefs_hits.push_back({box(x, 145, 56, 22), 5, i});
         }
 
+        // The rest of the menu: files into and out of the unit's MIDI, its memory, and the about page.
+        {
+            size_t sent = engine.sysex_sent();
+            wchar_t dump[64];
+            swprintf(dump, 64, L"SAVE MIDI OUT SYSEX (%zu BYTES)...", sent);
+            struct Act { const wchar_t* text; int kind; float x, w; };
+            const Act acts[] = {{L"LOAD .SYX / .MID INTO MIDI IN...", 6, 22, 190}, {dump, 7, 220, 200}, {L"RESET MEMORY TO FACTORY...", 8, 428, 180}, {L"ABOUT", 9, rx, 100}};
+            for (const Act& a : acts) {
+                bool off = a.kind == 7 && !sent;
+                brush->SetColor(color(0xff2f3136));
+                target->FillRoundedRectangle(D2D1::RoundedRect(box(a.x, 214, a.w, 22), 3 * u, 3 * u), brush);
+                text(label, a.text, a.x, 214, a.w, 22, off ? dim : ink);
+                if (!off) prefs_hits.push_back({box(a.x, 214, a.w, 22), a.kind, 0});
+            }
+        }
+
         // Back to the panel.
         brush->SetColor(color(accent));
         target->FillRoundedRectangle(D2D1::RoundedRect(box(rx + rw - 110, 176, 110, 30), 4 * u, 4 * u), brush);
@@ -1461,16 +1522,24 @@ struct PanelView::Impl {
     }
 
     void prefs_click(float x, float y) {
+        int kind = -1, value = 0;  // taken out first: a dialog below lets the page be drawn again
         for (const PrefsHit& h : prefs_hits) {
             if (x < h.box.left || x > h.box.right || y < h.box.top || y > h.box.bottom) continue;
-            if (h.kind == 0) write_colours(h.value);
-            else if (h.kind == 1) write_skin(h.value);
-            else if (h.kind == 2) write_gain(h.value);
-            else if (h.kind == 3) { if (width_request) width_request(PanelView::base_width * h.value / 100); }
-            else if (h.kind == 5) set_bottom(h.value != 0);
-            else prefs_open = false;
+            kind = h.kind;
+            value = h.value;
             break;
         }
+        if (kind == 0) write_colours(value);
+        else if (kind == 1) write_skin(value);
+        else if (kind == 2) write_gain(value);
+        else if (kind == 3) { if (width_request) width_request(PanelView::base_width * value / 100); }
+        else if (kind == 4) prefs_open = about_open = false;
+        else if (kind == 5) set_bottom(value != 0);
+        else if (kind == 6) load_sysex();
+        else if (kind == 7) save_dump();
+        else if (kind == 8) reset_memory();
+        else if (kind == 9) about_open = true;
+        else if (kind == 10) about_open = false;
         InvalidateRect(window, nullptr, FALSE);
     }
 
@@ -1658,7 +1727,7 @@ struct PanelView::Impl {
 PanelView::PanelView(Engine& engine, const std::string& art_file) : impl(new Impl(engine)) {
     D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &impl->factory);
     impl->load(art_file);
-    if (getenv("OB12_PANEL_PREFS")) impl->prefs_open = true;  // study: a shot of the preferences page
+    if (const char* page = getenv("OB12_PANEL_PREFS")) { impl->prefs_open = true; impl->about_open = atoi(page) == 2; }  // study: a shot of the preferences page (2: the about page)
     {  // the photo skin's folder: beside the rom folder the art file is in
         std::string folder = art_file.substr(0, art_file.find_last_of("\\/"));
         folder = folder.substr(0, folder.find_last_of("\\/")) + "\\skin";

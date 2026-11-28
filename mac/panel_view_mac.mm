@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -19,6 +20,8 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <string>
+#include <utility>
 #include <vector>
 #include "ob12_engine.h"
 #include "panel_controls.h"
@@ -33,6 +36,9 @@
 #endif
 #ifndef OB12_LCD_CLASS
 #define OB12_LCD_CLASS OB12_LCDView_0A00
+#endif
+#ifndef OB12_BROWSER_CLASS
+#define OB12_BROWSER_CLASS OB12_BrowserView_0A00
 #endif
 
 namespace {
@@ -1098,6 +1104,404 @@ struct Canvas {
 
 @end
 
+// ---------------------------------------------------------------- the program browser
+
+namespace {
+
+// The 256 programs in the Master's flash: 158 bytes each from 0xD0000, the name first (12 chars).
+// A-001 to A-128 are 0 to 127, B-001 to B-128 are 128 to 255.
+const uint32_t program_base = 0xd0000, program_size = 158;
+const int program_count = 256;
+
+std::vector<std::string> program_names(Engine& engine) {
+    std::vector<std::string> names(program_count);
+    for (int i = 0; i < program_count; i++) {
+        uint8_t raw[12] = {};
+        engine.read_flash(program_base + i * program_size, raw, sizeof raw);
+        std::string n;
+        for (uint8_t c : raw) n += (c >= 0x20 && c < 0x7f) ? (char)c : ' ';
+        while (!n.empty() && n.back() == ' ') n.pop_back();
+        names[i] = n;
+    }
+    return names;
+}
+
+// The program on the LCD's PLAY PROGRAM page, read off its second line ("A-001"), or -1. The
+// letter and digits are 5 x 7 cells at x 8 (bank), 20, 26, 32 from row 16; as the LCD shows them.
+int lcd_pixel(const uint8_t* bm, int x, int y) { return !((bm[y * 30 + x / 8] >> (7 - x % 8)) & 1); }
+uint64_t lcd_cell(const uint8_t* bm, int x0) {
+    uint64_t v = 0;
+    for (int r = 0; r < 7; r++)
+        for (int k = 0; k < 5; k++) v = (v << 1) | (uint64_t)lcd_pixel(bm, x0 + k, 16 + r);
+    return v;
+}
+uint64_t lcd_region_hash(const uint8_t* bm, int y0, int y1, int x0, int x1) {
+    uint64_t h = 1469598103934665603ull;
+    for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++) { h ^= (uint64_t)((bm[y * 30 + x / 8] >> (7 - x % 8)) & 1); h *= 1099511628211ull; }
+    return h;
+}
+bool on_play_page(const uint8_t* bm) {
+    return lcd_region_hash(bm, 2, 8, 98, 178) == 0x313283677a2a2c20ull;  // "PLAY PROGRAM"
+}
+int program_on_lcd(const uint8_t* bm) {
+    if (!on_play_page(bm)) return -1;
+    static const uint64_t digits[10] = {0x3a33ae62eull, 0x11842108eull, 0x3a211111full, 0x7c441062eull, 0x08ca97c42ull,
+                                        0x7e1e0862eull, 0x1910f462eull, 0x7c2222108ull, 0x3a317462eull, 0x3a317844cull};
+    uint64_t letter = lcd_cell(bm, 8);
+    int bank = letter == 0x3a318fe31ull ? 0 : letter == 0x7a31f463eull ? 1 : -1;
+    if (bank < 0) return -1;
+    int number = 0;
+    for (int x : {20, 26, 32}) {
+        uint64_t c = lcd_cell(bm, x);
+        int d = -1;
+        for (int i = 0; i < 10; i++) if (digits[i] == c) d = i;
+        if (d < 0) return -1;
+        number = number * 10 + d;
+    }
+    if (number < 1 || number > 128) return -1;
+    return bank * 128 + number - 1;
+}
+
+// Search. Names and words are folded (letters and digits, lower case). When some names hold every
+// word of the search, those are the matches; when none does, the names that hold each word with a
+// slip or two (a letter missing, added, changed or swapped: "eddy" finds "Edy's Lead") are.
+std::string fold_name(const std::string& s) {
+    std::string out;
+    for (unsigned char c : s) if (isalnum(c)) out += (char)tolower(c);
+    return out;
+}
+
+// The fewest edits that turn the word into some part of the text (Damerau-Levenshtein, the word
+// free to start and end anywhere in the text).
+int near_distance(const std::string& word, const std::string& text) {
+    int m = (int)word.size(), n = (int)text.size();
+    if (!m) return 0;
+    std::vector<std::vector<int>> d(m + 1, std::vector<int>(n + 1, 0));
+    for (int i = 1; i <= m; i++) d[i][0] = i;
+    for (int i = 1; i <= m; i++)
+        for (int j = 1; j <= n; j++) {
+            int v = std::min({d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (word[i - 1] == text[j - 1] ? 0 : 1)});
+            if (i > 1 && j > 1 && word[i - 1] == text[j - 2] && word[i - 2] == text[j - 1]) v = std::min(v, d[i - 2][j - 2] + 1);
+            d[i][j] = v;
+        }
+    int best = m;
+    for (int j = 0; j <= n; j++) best = std::min(best, d[m][j]);
+    return best;
+}
+
+int slips_allowed(size_t length) { return length <= 3 ? 0 : length <= 6 ? 1 : 2; }
+
+bool name_matches(const std::vector<std::string>& words, const std::string& folded, bool near) {
+    for (const std::string& w : words)
+        if (near ? near_distance(w, folded) > slips_allowed(w.size()) : folded.find(w) == std::string::npos) return false;
+    return true;
+}
+
+}  // namespace
+
+// The programs as a grid over the panel: bank A on the left, bank B on the right, 8 x 16 each.
+// A click loads the program, a double click loads it and closes the grid (the panel types its number on the unit's keypad); the search field
+// dims the programs whose names do not match.
+@interface OB12_BROWSER_CLASS : NSView <NSSearchFieldDelegate>
+@property (nonatomic, copy) void (^pick)(int index);
+@property (nonatomic, copy) void (^close)(void);
+- (void)setNames:(const std::vector<std::string>&)names;
+- (void)setCurrent:(int)index;
+- (void)setNote:(NSString*)note;
+@end
+
+@implementation OB12_BROWSER_CLASS {
+    std::vector<std::string> _names;
+    std::vector<char> _match;  // per program, for the search as typed
+    bool _near;                // the matches are close ones, not exact
+    int _current, _hover, _pressed;
+    int _selected;  // the keyboard's cell: arrows move it and load the program there
+    NSSearchField* _search;
+    NSButton* _done;
+    NSString* _note;
+}
+
+static const CGFloat browser_bar = 34, browser_head = 18;
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        _current = _hover = _pressed = _selected = -1;
+        _search = [[NSSearchField alloc] initWithFrame:NSMakeRect(0, 0, 220, 22)];
+        _search.placeholderString = @"Search programs";
+        _search.sendsSearchStringImmediately = YES;
+        _search.target = self;
+        _search.action = @selector(searched:);
+        _search.delegate = self;
+        _search.controlSize = NSControlSizeSmall;
+        _search.font = [NSFont systemFontOfSize:[NSFont systemFontSizeForControlSize:NSControlSizeSmall]];
+        [self addSubview:_search];
+        _done = [NSButton buttonWithTitle:@"Done" target:self action:@selector(closed:)];
+        _done.bezelStyle = NSBezelStyleRounded;
+        _done.controlSize = NSControlSizeSmall;
+        _done.font = _search.font;
+        _done.keyEquivalent = @"\e";
+        [_done sizeToFit];
+        [self addSubview:_done];
+        self.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        [self layoutBar];
+    }
+    return self;
+}
+
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent*)event { return YES; }
+
+- (void)setFrameSize:(NSSize)size {
+    [super setFrameSize:size];
+    [self layoutBar];
+}
+
+- (void)layoutBar {
+    NSSize d = _done.frame.size;
+    [_done setFrameOrigin:NSMakePoint(self.bounds.size.width - d.width - 10, (browser_bar - d.height) / 2)];
+    [_search setFrameOrigin:NSMakePoint(NSMinX(_done.frame) - _search.frame.size.width - 12, (browser_bar - 22) / 2)];
+}
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea* a in self.trackingAreas) [self removeTrackingArea:a];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+                                                       options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+                                                         owner:self userInfo:nil]];
+}
+
+- (void)setNames:(const std::vector<std::string>&)names {
+    if (names == _names) return;
+    _names = names;
+    [self search];
+    [self setNeedsDisplay:YES];
+}
+- (void)setCurrent:(int)index {
+    if (index == _current) return;
+    _current = index;
+    if (_selected < 0) _selected = index;
+    [self setNeedsDisplay:YES];
+}
+
+// ---- the keyboard: arrows move through the grid as it is drawn and load the program they land
+// on (only programs the search shows); Return loads and closes. In the search field, Up, Down and
+// Return go to the grid; Left and Right stay with the text.
+
+- (BOOL)acceptsFirstResponder { return YES; }
+
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    [self.window makeFirstResponder:self];
+}
+
+- (void)move:(int)dx dy:(int)dy {
+    int from = _selected >= 0 ? _selected : _current >= 0 ? _current : 0;
+    int gx = (from / 128) * 8 + (from % 128) / 16, gy = from % 16;  // grid column 0-15, row 0-15
+    for (int step = 0; step < 256; step++) {
+        gx += dx;
+        gy += dy;
+        if (gy < 0) { gy = 15; gx--; }   // up from the top: the bottom of the column before
+        if (gy > 15) { gy = 0; gx++; }   // down from the bottom: the top of the next column
+        if (gx < 0 || gx > 15) return;
+        int index = (gx / 8) * 128 + (gx % 8) * 16 + gy;
+        if (![self matches:index]) continue;
+        int was = _selected;
+        _selected = index;
+        if (was >= 0) [self setNeedsDisplayInRect:NSInsetRect([self cell:was], -2, -2)];
+        [self setNeedsDisplayInRect:NSInsetRect([self cell:index], -2, -2)];
+        if (self.pick) self.pick(index);
+        return;
+    }
+}
+
+- (void)enter {
+    int index = _selected >= 0 ? _selected : _current;
+    if (index >= 0 && index != _current && self.pick) self.pick(index);
+    if (self.close) self.close();
+}
+
+- (void)keyDown:(NSEvent*)event {
+    switch (event.keyCode) {
+    case 123: [self move:-1 dy:0]; return;  // left
+    case 124: [self move:1 dy:0]; return;   // right
+    case 125: [self move:0 dy:1]; return;   // down
+    case 126: [self move:0 dy:-1]; return;  // up
+    case 36: case 76: [self enter]; return; // return, enter
+    case 53: if (self.close) self.close(); return;  // escape
+    }
+    // Typing starts a search.
+    NSString* typed = event.characters;
+    if (typed.length && [typed characterAtIndex:0] >= 0x20 && !(event.modifierFlags & NSEventModifierFlagCommand)) {
+        [self.window makeFirstResponder:_search];
+        [_search.currentEditor insertText:typed];
+        return;
+    }
+    [super keyDown:event];
+}
+
+- (BOOL)control:(NSControl*)control textView:(NSTextView*)view doCommandBySelector:(SEL)command {
+    if (command == @selector(moveDown:)) { [self.window makeFirstResponder:self]; [self move:0 dy:1]; return YES; }
+    if (command == @selector(moveUp:)) { [self.window makeFirstResponder:self]; [self move:0 dy:-1]; return YES; }
+    if (command == @selector(insertNewline:)) {
+        // the first program the search shows, unless one is chosen already among them
+        if (_selected < 0 || ![self matches:_selected])
+            for (int i = 0; i < program_count; i++) if ([self matches:i]) { _selected = i; break; }
+        [self enter];
+        return YES;
+    }
+    return NO;
+}
+- (void)setNote:(NSString*)note {
+    if (note == _note || [note isEqualToString:_note]) return;
+    _note = note;
+    [self setNeedsDisplay:YES];
+}
+- (void)searched:(id)sender {
+    [self search];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)search {
+    std::string q = _search ? std::string(_search.stringValue.UTF8String ?: "") : "";
+    _match.assign(program_count, 1);
+    _near = false;
+    std::vector<std::string> words;
+    size_t p = 0;
+    while (p < q.size()) {
+        size_t e = q.find(' ', p);
+        if (e == std::string::npos) e = q.size();
+        std::string w = fold_name(q.substr(p, e - p));
+        if (!w.empty()) words.push_back(w);
+        p = e + 1;
+    }
+    if (words.empty()) return;
+    std::vector<std::string> folded(program_count);
+    for (int i = 0; i < program_count; i++) {
+        char number[8];
+        snprintf(number, sizeof number, "%c%03d ", i < 128 ? 'a' : 'b', i % 128 + 1);
+        folded[i] = number + fold_name(i < (int)_names.size() ? _names[i] : "");  // "a001obfatpad"
+    }
+    int found = 0;
+    for (int i = 0; i < program_count; i++) found += (_match[i] = name_matches(words, folded[i], false));
+    if (found) return;
+    _near = true;
+    for (int i = 0; i < program_count; i++) _match[i] = name_matches(words, folded[i], true);
+}
+- (void)closed:(id)sender { if (self.close) self.close(); }
+
+- (NSRect)cell:(int)index {
+    CGFloat top = browser_bar + browser_head, w = self.bounds.size.width, h = self.bounds.size.height - top - 4;
+    int bank = index / 128, i = index % 128, col = i / 16, row = i % 16;
+    CGFloat cw = (w - 30) / 16.0, ch = h / 16.0;
+    CGFloat x = 10 + (bank * 8 + col) * cw + bank * 10;
+    return NSMakeRect(x, top + row * ch, cw - 2, ch - 1);
+}
+
+- (int)indexAt:(NSPoint)p {
+    for (int i = 0; i < program_count; i++)
+        if (NSPointInRect(p, [self cell:i])) return i;
+    return -1;
+}
+
+- (bool)matches:(int)index {
+    return index < 0 || index >= (int)_match.size() || _match[index];
+}
+
+- (void)drawRect:(NSRect)dirty {
+    NSRect b = self.bounds;
+    [[NSColor colorWithSRGBRed:0.09 green:0.10 blue:0.14 alpha:1] setFill];
+    NSRectFill(dirty);
+    // the bar
+    NSDictionary* title = @{NSFontAttributeName: [NSFont boldSystemFontOfSize:13], NSForegroundColorAttributeName: NSColor.whiteColor};
+    [@"Programs" drawAtPoint:NSMakePoint(12, (browser_bar - 16) / 2) withAttributes:title];
+    NSString* now = _current >= 0 && _current < (int)_names.size()
+        ? [NSString stringWithFormat:@"%c-%03d  %s", _current < 128 ? 'A' : 'B', _current % 128 + 1, _names[_current].c_str()]
+        : @"";
+    NSString* line = _note ?: (_near ? @"No exact match: close matches" : now);
+    NSDictionary* info = @{NSFontAttributeName: [NSFont systemFontOfSize:12],
+                           NSForegroundColorAttributeName: _note ? NSColor.systemOrangeColor : NSColor.secondaryLabelColor};
+    [line drawAtPoint:NSMakePoint(100, (browser_bar - 15) / 2) withAttributes:info];
+    // the bank headings
+    NSDictionary* head = @{NSFontAttributeName: [NSFont systemFontOfSize:10 weight:NSFontWeightSemibold],
+                           NSForegroundColorAttributeName: NSColor.tertiaryLabelColor};
+    for (int bank = 0; bank < 2; bank++) {
+        NSRect first = [self cell:bank * 128];
+        [(bank ? @"BANK B" : @"BANK A") drawAtPoint:NSMakePoint(NSMinX(first), browser_bar + 2) withAttributes:head];
+    }
+    // the cells
+    CGFloat ch = [self cell:0].size.height;
+    CGFloat size = std::clamp(ch * 0.55, 8.0, 14.0);
+    NSFont* nameFont = [NSFont systemFontOfSize:size];
+    NSFont* numberFont = [NSFont monospacedDigitSystemFontOfSize:size * 0.85 weight:NSFontWeightRegular];
+    NSMutableParagraphStyle* clip = [[NSMutableParagraphStyle alloc] init];
+    clip.lineBreakMode = NSLineBreakByTruncatingTail;
+    for (int i = 0; i < program_count; i++) {
+        NSRect r = [self cell:i];
+        if (!NSIntersectsRect(r, dirty)) continue;
+        bool match = [self matches:i];
+        NSColor* fill = i == _current ? [NSColor colorWithSRGBRed:0.18 green:0.33 blue:0.80 alpha:1]
+                      : i == _pressed ? [NSColor colorWithWhite:0.32 alpha:1]
+                      : i == _hover && match ? [NSColor colorWithWhite:0.22 alpha:1]
+                      : [NSColor colorWithWhite:0.13 alpha:1];
+        [fill setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:r xRadius:3 yRadius:3] fill];
+        if (i == _selected && i != _current) {  // where the keyboard is, while the program loads
+            [[NSColor colorWithSRGBRed:0.45 green:0.60 blue:1.0 alpha:1] setStroke];
+            NSBezierPath* ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 1, 1) xRadius:3 yRadius:3];
+            ring.lineWidth = 2;
+            [ring stroke];
+        }
+        CGFloat alpha = match ? 1 : 0.22;
+        NSString* number = [NSString stringWithFormat:@"%03d", i % 128 + 1];
+        NSDictionary* na = @{NSFontAttributeName: numberFont, NSForegroundColorAttributeName: [NSColor colorWithWhite:0.55 alpha:alpha]};
+        NSSize ns = [number sizeWithAttributes:na];
+        [number drawAtPoint:NSMakePoint(NSMinX(r) + 4, NSMidY(r) - ns.height / 2) withAttributes:na];
+        if (i < (int)_names.size()) {
+            NSString* name = [NSString stringWithUTF8String:_names[i].c_str()];
+            NSDictionary* ta = @{NSFontAttributeName: nameFont, NSForegroundColorAttributeName: [NSColor colorWithWhite:0.95 alpha:alpha],
+                                 NSParagraphStyleAttributeName: clip};
+            CGFloat x = NSMinX(r) + 8 + ns.width;
+            NSSize ts = [name sizeWithAttributes:ta];
+            [name drawInRect:NSMakeRect(x, NSMidY(r) - ts.height / 2, NSMaxX(r) - x - 3, ts.height) withAttributes:ta];
+        }
+    }
+}
+
+- (void)mouseMoved:(NSEvent*)event {
+    int i = [self indexAt:[self convertPoint:event.locationInWindow fromView:nil]];
+    if (i == _hover) return;
+    if (_hover >= 0) [self setNeedsDisplayInRect:[self cell:_hover]];
+    _hover = i;
+    if (_hover >= 0) [self setNeedsDisplayInRect:[self cell:_hover]];
+}
+- (void)mouseExited:(NSEvent*)event {
+    if (_hover >= 0) [self setNeedsDisplayInRect:[self cell:_hover]];
+    _hover = -1;
+}
+- (void)mouseDown:(NSEvent*)event {
+    _pressed = [self indexAt:[self convertPoint:event.locationInWindow fromView:nil]];
+    if (_pressed >= 0) [self setNeedsDisplayInRect:[self cell:_pressed]];
+}
+- (void)mouseUp:(NSEvent*)event {
+    int i = [self indexAt:[self convertPoint:event.locationInWindow fromView:nil]];
+    int was = _pressed;
+    _pressed = -1;
+    if (was >= 0) [self setNeedsDisplayInRect:[self cell:was]];
+    if (i < 0 || i != was) return;
+    // One click loads the program and leaves the grid open, to try the next; a double click
+    // (its second click) closes the grid on the program the first one loaded.
+    _selected = i;
+    [self.window makeFirstResponder:self];
+    if (event.clickCount >= 2) { if (self.close) self.close(); }
+    else if (self.pick) self.pick(i);
+}
+- (void)scrollWheel:(NSEvent*)event {}  // not the dial underneath
+
+@end
+
 // ---------------------------------------------------------------- the NSView
 
 @interface OB12_PANEL_CLASS : NSView <NSWindowDelegate>
@@ -1115,6 +1519,14 @@ struct Canvas {
     NSButton* _loupeButton;
     NSTrackingArea* _tracking;
     NSButton* _lcdButton;
+    NSSegmentedControl* _programStep;  // previous / next program: one detent of the data dial
+    NSButton* _browserButton;
+    OB12_BROWSER_CLASS* _browser;
+    std::vector<std::pair<int, int>> _keys;  // keypad presses still to make: (bar, bit)
+    int _nextProgram;                        // asked for while the last was still being typed
+    int _keyPhase;                           // frames left in the current press (down, then up)
+    bool _keyDown;
+    int _noteFrames;
     NSSegmentedControl* _zoomPick;  // the magnifier's zoom and size, in the strip: no menu needed
     NSSegmentedControl* _sizePick;
     NSPanel* _lcdWindow;
@@ -1173,6 +1585,23 @@ struct Canvas {
         _lcdButton.state = _lcdWanted ? NSControlStateValueOn : NSControlStateValueOff;
         [_lcdButton sizeToFit];
         [self addSubview:_lcdButton];
+        _programStep = [NSSegmentedControl segmentedControlWithLabels:@[@"◀ Prev", @"Next ▶"] trackingMode:NSSegmentSwitchTrackingMomentary target:self action:@selector(programStepped:)];
+        _programStep.controlSize = NSControlSizeSmall;
+        _programStep.font = _loupeButton.font;
+        _programStep.appearance = _loupeButton.appearance;
+        _programStep.toolTip = @"Previous or next program: one step of the data dial (on the PLAY PROGRAM page, the program).";
+        [self addSubview:_programStep];
+        NSImage* list = [NSImage imageWithSystemSymbolName:@"list.bullet.rectangle" accessibilityDescription:@"Programs"];
+        _browserButton = [NSButton buttonWithTitle:@"Programs" image:list target:self action:@selector(toggleBrowser:)];
+        [_browserButton setButtonType:NSButtonTypePushOnPushOff];
+        _browserButton.bezelStyle = NSBezelStyleRounded;
+        _browserButton.controlSize = NSControlSizeSmall;
+        _browserButton.font = _loupeButton.font;
+        _browserButton.imagePosition = NSImageLeading;
+        _browserButton.appearance = _loupeButton.appearance;
+        _browserButton.toolTip = @"All 256 programs: click one to try it, double-click to load it and close the list.";
+        [_browserButton sizeToFit];
+        [self addSubview:_browserButton];
         _zoomPick = [NSSegmentedControl segmentedControlWithLabels:@[@"×1.5", @"×2", @"×2.5"] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(zoomPicked:)];
         _sizePick = [NSSegmentedControl segmentedControlWithLabels:@[@"3 cm", @"3.5 cm", @"4 cm", @"5 cm"] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(sizePicked:)];
         for (NSSegmentedControl* pick in @[_zoomPick, _sizePick]) {
@@ -1197,6 +1626,9 @@ struct Canvas {
 // 30 otherwise (the LCD and the lamps). Mouse, wheel and dial events only mark the panel dirty;
 // redrawing at their own rate (up to 120 a second) piled up and froze the editor.
 - (void)clockTick {
+    _tick++;
+    [self pressKeys];
+    if (_browser && _tick % 6 == 0) [self refreshBrowser];
     bool lcd = _art->poll_lcd();
     CGRect lamps = _art->poll_leds();
     bool leds = !CGRectIsNull(lamps);
@@ -1204,6 +1636,11 @@ struct Canvas {
     if (_loupe.on) {
         NSPoint at = self.window ? [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil] : _mouse;
         BOOL inside = self.window && self.window.isVisible && NSPointInRect(at, NSMakeRect(0, 0, _art->width, _art->height));
+        // Only where the panel itself is under the pointer: not under another window that covers it
+        // (a settings window, the LCD window, another app).
+        if (inside && [NSWindow windowNumberAtPoint:NSEvent.mouseLocation belowWindowWithWindowNumber:0] != self.window.windowNumber)
+            inside = NO;
+        if (_browser) inside = NO;  // the program grid covers the panel
         float cx = (float)at.x, cy = (float)at.y;
         bool dragging = _art->drag_center(cx, cy);
         if (dragging || inside) {
@@ -1270,6 +1707,16 @@ struct Canvas {
         [pick setFrameOrigin:NSMakePoint(NSMaxX(last.frame) + 12, _art->height + (strip_height - p.height) / 2)];
         last = pick;
     }
+    if (_programStep) {  // at the right end of the bar
+        [_programStep sizeToFit];
+        NSSize p = _programStep.frame.size;
+        [_programStep setFrameOrigin:NSMakePoint(_art->width - p.width - 10, _art->height + (strip_height - p.height) / 2)];
+        if (_browserButton) {
+            NSSize q = _browserButton.frame.size;
+            [_browserButton setFrameOrigin:NSMakePoint(NSMinX(_programStep.frame) - q.width - 8, _art->height + (strip_height - q.height) / 2)];
+        }
+    }
+    if (_browser) _browser.frame = NSMakeRect(0, 0, _art->width, _art->height);
 }
 
 // ---- the LCD window
@@ -1540,7 +1987,10 @@ struct Canvas {
                                : @"Small print? Turn the magnifier on.";
     NSDictionary* attrs = @{NSFontAttributeName: [NSFont systemFontOfSize:11], NSForegroundColorAttributeName: [NSColor colorWithWhite:0.62 alpha:1]};
     NSSize size = [hint sizeWithAttributes:attrs];
-    [hint drawAtPoint:NSMakePoint(NSMaxX((_sizePick ?: _lcdButton ?: _loupeButton).frame) + 12, _art->height + (strip_height - size.height) / 2) withAttributes:attrs];
+    CGFloat x = NSMaxX((_sizePick ?: _lcdButton ?: _loupeButton).frame) + 12;
+    // Only when it fits before the program buttons.
+    if (!_programStep || x + size.width + 12 <= NSMinX((_browserButton ?: _programStep).frame))
+        [hint drawAtPoint:NSMakePoint(x, _art->height + (strip_height - size.height) / 2) withAttributes:attrs];
 }
 
 - (NSPoint)at:(NSEvent*)event { return [self convertPoint:event.locationInWindow fromView:nil]; }
@@ -1578,15 +2028,109 @@ struct Canvas {
     int detents = std::max(-2, std::min(2, (int)rest));
     if (!detents) return;
     rest = 0;
+    [self turnDial:detents];
+}
+
+// ---- the program browser
+
+- (void)toggleBrowser:(id)sender {
+    if (_browser) { [self closeBrowser]; return; }
+    _browser = [[OB12_BROWSER_CLASS alloc] initWithFrame:NSMakeRect(0, 0, _art->width, _art->height)];
+    __weak __typeof(self) me = self;
+    _browser.pick = ^(int index) { [me loadProgram:index]; };
+    _browser.close = ^{ [me closeBrowser]; };
+    [_browser setNames:program_names(*_machine.engine)];
+    [self addSubview:_browser];
+    _browserButton.state = NSControlStateValueOn;
+    [self refreshBrowser];
+}
+
+- (void)closeBrowser {
+    [_browser removeFromSuperview];
+    _browser = nil;
+    _browserButton.state = NSControlStateValueOff;
+    _dirty = YES;
+}
+
+- (void)refreshBrowser {
+    if (!_browser) return;
+    if (_tick % 120 == 0) [_browser setNames:program_names(*_machine.engine)];  // renamed or stored programs
+    int now = _art->lcd_have ? program_on_lcd(_art->lcd_shown) : -1;
+    if (now >= 0) [_browser setCurrent:now];
+    if (_noteFrames > 0 && (_noteFrames -= 6) <= 0) [_browser setNote:nil];
+}
+
+- (void)noteInBrowser:(NSString*)note {
+    [_browser setNote:note];
+    _noteFrames = 240;
+}
+
+// A program is loaded as on the unit: its number on the keypad, then ENTER, on the PLAY PROGRAM
+// page; BANK first when it is in the other bank.
+- (void)loadProgram:(int)index {
+    if (!_keys.empty() || _keyDown || _keyPhase > 0) { _nextProgram = index + 1; return; }  // after this one
+    _nextProgram = 0;
+    if (!_art->lcd_have || !on_play_page(_art->lcd_shown)) {
+        [self noteInBrowser:@"Show the PLAY PROGRAM page on the synth first (ESC), then click again."];
+        return;
+    }
+    int now = program_on_lcd(_art->lcd_shown);
+    int bank_now = now >= 0 ? now / 128 : (lcd_cell(_art->lcd_shown, 8) == 0x7a31f463eull ? 1 : 0);
+    std::vector<const char*> names;
+    if (index / 128 != bank_now) names.push_back("Bank");
+    int number = index % 128 + 1;
+    static const char* digit[10] = {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"};
+    names.push_back(digit[number / 100]);
+    names.push_back(digit[number / 10 % 10]);
+    names.push_back(digit[number % 10]);
+    names.push_back("Enter");
+    for (const char* n : names)
+        for (const PanelKey& k : panel_keys)
+            if (!strcmp(k.name, n)) _keys.push_back({k.bar, k.bit});
+    [_browser setNote:nil];
+}
+
+// At the clock's pace: each key down for 3 frames (50 ms), then up for 3.
+- (void)pressKeys {
+    if (_keys.empty()) {
+        if (_keyPhase > 0) { _keyPhase--; return; }  // the last key's release, then the next program
+        if (_nextProgram > 0 && _browser) {
+            // the PLAY PROGRAM page must show the last program before the next is typed
+            if (!_art->lcd_have || program_on_lcd(_art->lcd_shown) < 0) return;
+            int next = _nextProgram - 1;
+            _nextProgram = 0;
+            [self loadProgram:next];
+        }
+        return;
+    }
+    if (_keyPhase > 0) { _keyPhase--; return; }
+    auto [bar, bit] = _keys.front();
+    if (!_keyDown) {
+        _machine.engine->key(bar, bit, true);
+        _keyDown = true;
+    } else {
+        _machine.engine->key(bar, bit, false);
+        _keyDown = false;
+        _keys.erase(_keys.begin());
+        if (_keys.empty()) { _keyPhase = 15; return; }  // 250 ms for the unit to take the program
+    }
+    _keyPhase = 3;
+}
+
+- (void)turnDial:(int)detents {
     _machine.engine->turn(detents);
     _art->dial_angle += 15.f * detents;
     _partDirty = CGRectUnion(_partDirty, _art->dial_rect());
 }
 
+- (void)programStepped:(NSSegmentedControl*)step {
+    [self turnDial:step.selectedSegment == 0 ? -1 : 1];
+}
+
 - (void)rightMouseDown:(NSEvent*)event {
     NSMenu* menu = [[NSMenu alloc] initWithTitle:@"OB-12"];
     menu.autoenablesItems = NO;
-    [[menu addItemWithTitle:@"Load .syx / .mid into MIDI IN…" action:@selector(loadSysex:) keyEquivalent:@""] setTarget:self];
+    [[menu addItemWithTitle:@"Load .syx / .sysex / .mid into MIDI IN…" action:@selector(loadSysex:) keyEquivalent:@""] setTarget:self];
     size_t sent = _machine.engine->sysex_sent();
     NSMenuItem* dump = [menu addItemWithTitle:[NSString stringWithFormat:@"Save MIDI OUT sysex as .syx (%zu bytes)…", sent] action:@selector(saveDump:) keyEquivalent:@""];
     dump.target = self;
@@ -1626,7 +2170,7 @@ struct Canvas {
 
 - (void)loadSysex:(id)sender {
     NSOpenPanel* panel = [NSOpenPanel openPanel];
-    panel.allowedFileTypes = @[@"syx", @"mid", @"SYX", @"MID"];
+    panel.allowedFileTypes = @[@"syx", @"sysex", @"mid", @"midi", @"SYX", @"SYSEX", @"MID", @"MIDI"];
     panel.allowsOtherFileTypes = YES;
     if ([panel runModal] != NSModalResponseOK || !panel.URL) return;
     std::vector<uint8_t> data;

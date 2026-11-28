@@ -1343,6 +1343,12 @@ struct PanelArt {
                 segment(534, ry, 509, ry);
                 NSFont* name = [NSFont fontWithName:@"TimesNewRomanPSMT" size:62 * s] ?: [NSFont fontWithName:@"Times-Roman" size:62 * s] ?: [NSFont systemFontOfSize:62 * s];
                 text_centred(name, print, @"OB•12", 395 * s, (panel_frame_h + 389) * s);
+                // Left of it, where the unit carries its maker's name, the emulator's author: a heavy serif
+                // wordmark of our own drawing, on the model name's baseline.
+                NSFont* maker = [NSFont fontWithName:@"Georgia-Bold" size:46 * s] ?: [NSFont boldSystemFontOfSize:46 * s];
+                NSDictionary* attrs = @{NSFontAttributeName: maker, NSForegroundColorAttributeName: print};
+                NSSize size = [@"Tuth" sizeWithAttributes:attrs];
+                [@"Tuth" drawAtPoint:NSMakePoint(300 * s - size.width, (panel_frame_h + 394) * s - size.height / 2) withAttributes:attrs];
             }
         }
         for (const PanelLed& led : panel_leds) {

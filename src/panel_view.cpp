@@ -188,6 +188,7 @@ struct PanelView::Impl {
     ID2D1Bitmap* photo_wheel = nullptr;
     ID2D1BitmapBrush* photo_brush = nullptr;
     ID2D1Bitmap* photo_kb[4] = {};  // optional: white and black keys, at rest and pressed
+    ID2D1Bitmap* photo_kb_mid[2] = {};  // optional with them: white and black keys half way down
     bool photo_shown = false;  // the art layer was made for the photo skin
     ID2D1Bitmap* lcd = nullptr;
     ID2D1SolidColorBrush* brush = nullptr;
@@ -607,6 +608,8 @@ struct PanelView::Impl {
             photo_kb[1] = load_image(L"key_white_down.png");
             photo_kb[2] = load_image(L"key_black.png");
             photo_kb[3] = load_image(L"key_black_down.png");
+            photo_kb_mid[0] = load_image(L"key_white_mid.png");
+            photo_kb_mid[1] = load_image(L"key_black_mid.png");
             if (photo_surface)
                 target->CreateBitmapBrush(photo_surface, D2D1::BitmapBrushProperties(D2D1_EXTEND_MODE_WRAP, D2D1_EXTEND_MODE_WRAP), &photo_brush);
         }
@@ -836,6 +839,7 @@ struct PanelView::Impl {
         for (auto* l : live_layers) l->Release();
         live_layers.clear();
         for (auto& b : photo_kb) release(b);
+        for (auto& b : photo_kb_mid) release(b);
         release(photo_brush); release(photo_surface); release(photo_knob); release(photo_cap); release(photo_key); release(photo_wheel);
         release(art); release(lcd); release(brush); release(target);
         hwnd_target = nullptr;
@@ -1181,37 +1185,48 @@ struct PanelView::Impl {
         const bool photo_keys = photo_shown && photo_kb[0] && photo_kb[1] && photo_kb[2] && photo_kb[3];
         for (int n = 36; n <= 84; n++)  // a key goes down and comes up over two frames, not at once
             kb_travel[n] = std::max(0.f, std::min(1.f, kb_travel[n] + (kb_note == n ? 0.5f : -0.5f)));
-        // Between its two pictures a key is the one at rest with the pressed one faded over it.
+        // A key has three pictures: at rest, half way down, down. Between two of them it is the upper
+        // one with the lower one faded over it; without the middle picture, between the outer two.
         auto key_image = [&](int up, float travel, const D2D1_RECT_F& box) {
-            if (travel < 1) target->DrawBitmap(photo_kb[up], box, 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-            if (travel > 0) target->DrawBitmap(photo_kb[up + 1], box, travel, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            ID2D1Bitmap* from = photo_kb[up];
+            ID2D1Bitmap* to = photo_kb[up + 1];
+            if (ID2D1Bitmap* mid = photo_kb_mid[up / 2]) {
+                if (travel < 0.5f) { to = mid; travel *= 2; } else { from = mid; travel = travel * 2 - 1; }
+            }
+            if (travel < 1) target->DrawBitmap(from, box, 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            if (travel > 0) target->DrawBitmap(to, box, travel, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        };
+        // A drawn key is flat and square, as the unit's are from above, and darkens as it goes down.
+        auto shade = [](uint32_t rest, uint32_t down, float travel) {
+            uint32_t out = 0xff000000;
+            for (int shift = 0; shift < 24; shift += 8) {
+                float a = (float)((rest >> shift) & 255), b = (float)((down >> shift) & 255);
+                out |= (uint32_t)lroundf(a + (b - a) * travel) << shift;
+            }
+            return out;
         };
         for (int w = 0; w < 29; w++) {
-            bool held = kb_note == white_note(w);
             if (photo_keys) {
                 key_image(0, kb_travel[white_note(w)], rect(kx0 + w * ww + 0.8f, ky0, kx0 + (w + 1) * ww - 0.8f, ky1));
                 continue;
             }
-            brush->SetColor(color(held ? 0xffc9c6bc : 0xfff3f1e9));
-            target->FillRoundedRectangle(D2D1::RoundedRect(rect(kx0 + w * ww + 1.5f, ky0, kx0 + (w + 1) * ww - 1.5f, ky1), 4 * s, 4 * s), brush);
-            brush->SetColor(D2D1::ColorF(0, 0, 0, 0.10f));
-            target->FillRectangle(rect(kx0 + w * ww + 1.5f, ky1 - 22, kx0 + (w + 1) * ww - 1.5f, ky1 - 6), brush);
+            brush->SetColor(color(shade(0xfff3f1e9, 0xffc4c1b7, kb_travel[white_note(w)])));
+            target->FillRectangle(rect(kx0 + w * ww + 1.2f, ky0, kx0 + (w + 1) * ww - 1.2f, ky1), brush);
         }
         for (int w = 0; w < 28; w++) {
             if (!sharp_after(w)) continue;
             float cx = kx0 + (w + 1) * ww, y1 = ky0 + (ky1 - ky0) * 0.62f;
-            bool held = kb_note == white_note(w) + 1;
+            float travel = kb_travel[white_note(w) + 1];
             if (photo_keys) {
-                float travel = kb_travel[white_note(w) + 1];
                 brush->SetColor(D2D1::ColorF(0, 0, 0, 0.38f - 0.20f * travel));  // its shadow on the whites, to the right and below
                 target->FillRoundedRectangle(D2D1::RoundedRect(rect(cx - ww * 0.26f, ky0, cx + ww * 0.36f, y1 + 6), 3 * s, 3 * s), brush);
                 key_image(2, travel, rect(cx - ww * 0.3f, ky0 - 4, cx + ww * 0.3f, y1));
                 continue;
             }
-            brush->SetColor(color(0xff0d0d0f));
-            target->FillRoundedRectangle(D2D1::RoundedRect(rect(cx - ww * 0.3f, ky0 - 4, cx + ww * 0.3f, y1), 3 * s, 3 * s), brush);
-            brush->SetColor(color(held ? 0xff4a4b52 : 0xff2a2b30));
-            target->FillRoundedRectangle(D2D1::RoundedRect(rect(cx - ww * 0.22f, ky0 - 4, cx + ww * 0.22f, y1 - (held ? 6 : 14)), 3 * s, 3 * s), brush);
+            brush->SetColor(D2D1::ColorF(0, 0, 0, 0.30f - 0.16f * travel));  // its shadow on the whites
+            target->FillRectangle(rect(cx - ww * 0.27f, ky0, cx + ww * 0.35f, y1 + 5), brush);
+            brush->SetColor(color(shade(0xff26272b, 0xff111113, travel)));
+            target->FillRectangle(rect(cx - ww * 0.3f, ky0 - 4, cx + ww * 0.3f, y1), brush);
         }
         // The keys run in under the panel's edge, which shades their far ends.
         for (int i = 0; i < 5; i++) {

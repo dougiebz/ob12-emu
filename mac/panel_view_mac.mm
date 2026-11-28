@@ -294,6 +294,8 @@ struct PanelArt {
     CGImageRef photo_kb_mid[2] = {};  // optional with them: white and black keys half way down
     bool photo_loaded = false;
     bool kb_loaded = false;  // the key pictures were looked for
+    CGImageRef photo_maker = nullptr;  // optional maker.png: the author's nameplate, a mask filled with the print color
+    bool maker_tried = false;
     // More pictures of a key, so that neighbours differ: key_white_2.png, key_white_down_2.png ... up to
     // _4, in the order at rest, down, (black) at rest, down, (white) half way, (black) half way.
     CGImageRef photo_kb_more[3][6] = {};
@@ -345,6 +347,7 @@ struct PanelArt {
         for (CGImageRef image : {photo_surface, photo_knob, photo_cap, photo_key, photo_wheel, photo_kb[0], photo_kb[1], photo_kb[2], photo_kb[3], photo_kb_mid[0], photo_kb_mid[1]})
             if (image) CGImageRelease(image);
         for (auto& row : photo_kb_more) for (CGImageRef image : row) if (image) CGImageRelease(image);
+        if (photo_maker) CGImageRelease(photo_maker);
     }
 
     void load(const std::string& path) {
@@ -1345,10 +1348,26 @@ struct PanelArt {
                 text_centred(name, print, @"OB•12", 395 * s, (panel_frame_h + 389) * s);
                 // Left of it, where the unit carries its maker's name, the emulator's author: a heavy serif
                 // wordmark of our own drawing, on the model name's baseline.
-                NSFont* maker = [NSFont fontWithName:@"Georgia-Bold" size:46 * s] ?: [NSFont boldSystemFontOfSize:46 * s];
-                NSDictionary* attrs = @{NSFontAttributeName: maker, NSForegroundColorAttributeName: print};
-                NSSize size = [@"Tuth" sizeWithAttributes:attrs];
-                [@"Tuth" drawAtPoint:NSMakePoint(300 * s - size.width, (panel_frame_h + 394) * s - size.height / 2) withAttributes:attrs];
+                // With maker.png in the skin folder it is that nameplate (emblem and lettering), 46 units high.
+                if (photo_available && !maker_tried) { maker_tried = true; photo_maker = load_png(skin_folder + "/maker.png"); }
+                if (photo_maker) {
+                    float h = 46, w = h * CGImageGetWidth(photo_maker) / std::max<size_t>(1, CGImageGetHeight(photo_maker));
+                    CGRect to = CGRectMake((302 - w) * s, (panel_frame_h + 394 - h / 2) * s, w * s, h * s);
+                    CGContextSaveGState(c);
+                    CGContextSetInterpolationQuality(c, kCGInterpolationHigh);
+                    CGContextBeginTransparencyLayer(c, nullptr);
+                    draw_upright_image(c, photo_maker, to);
+                    CGContextSetBlendMode(c, kCGBlendModeSourceIn);  // its shape, in the print color
+                    set_fill(c, panel_now().print);
+                    CGContextFillRect(c, to);
+                    CGContextEndTransparencyLayer(c);
+                    CGContextRestoreGState(c);
+                } else {
+                    NSFont* maker = [NSFont fontWithName:@"Georgia-Bold" size:46 * s] ?: [NSFont boldSystemFontOfSize:46 * s];
+                    NSDictionary* attrs = @{NSFontAttributeName: maker, NSForegroundColorAttributeName: print};
+                    NSSize size = [@"Tuth" sizeWithAttributes:attrs];
+                    [@"Tuth" drawAtPoint:NSMakePoint(300 * s - size.width, (panel_frame_h + 394) * s - size.height / 2) withAttributes:attrs];
+                }
             }
         }
         for (const PanelLed& led : panel_leds) {

@@ -2,19 +2,7 @@
 // alone. One COM object is both component and, through a facet, edit controller.
 // The engine runs on its own thread and fills a ring; process() only reads from the ring.
 // Windows and macOS: the few system calls and the editor's window type differ, marked below.
-#ifdef _WIN32
-#define NOMINMAX
-#include <windows.h>
-#include <mmsystem.h>
-#else
-#include <pthread.h>
-#include <sys/qos.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#include "ob12_mac.h"
-#endif
-#include "ob12_engine.h"
-#include "panel_view.h"
+#include "ob12_instrument.h"
 #include "pluginterfaces/base/ipluginbase.h"
 #include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/gui/iplugview.h"
@@ -48,11 +36,6 @@ namespace {
 const int midi_params = kCountCtrlNumber;  // 130
 
 const TUID class_id = INLINE_UID(0x0B120B12, 0x6F1C4A3E, 0x9D27C5A8, 0x12DA5F70);
-#ifdef _WIN32
-HINSTANCE module_handle = nullptr;
-#endif
-const int ring_size = 1 << 15;   // frames, a power of two
-const int lead_frames = 2304;    // 48 ms in the ring
 
 void copy_ascii(String128 out, const char* in) {
     int i = 0;
@@ -61,163 +44,10 @@ void copy_ascii(String128 out, const char* in) {
 }
 
 #ifdef _WIN32
-const char* const sep = "\\";
 const FIDString editor_window = kPlatformTypeHWND;
-bool file_exists(const std::string& path) { return GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
-void sleep_1ms() { Sleep(1); }
-
-// %LOCALAPPDATA%\OB12: the unit's flash, the editor width, the opt-in log. Empty if there is none.
-std::string user_folder(bool make) {
-    const char* base = getenv("LOCALAPPDATA");
-    if (!base) return "";
-    std::string folder = std::string(base) + "\\OB12";
-    if (make) CreateDirectoryA(folder.c_str(), nullptr);
-    return folder;
-}
-
-std::string rom_folder() {
-    if (const char* env = getenv("OB12_ROM")) return env;
-    char path[MAX_PATH] = {};
-    GetModuleFileNameA(module_handle, path, MAX_PATH);
-    std::string here = path;
-    here = here.substr(0, here.find_last_of("\\/"));
-    std::string beside = here + "\\rom";
-    if (file_exists(beside + "\\12cpu152-CPU-v1.52-FINAL.bin")) return beside;
-    return "F:\\Claude\\OB-12\\rom";
-}
 #else
-const char* const sep = "/";
 const FIDString editor_window = kPlatformTypeNSView;
-bool file_exists(const std::string& path) { struct stat st; return stat(path.c_str(), &st) == 0; }
-void sleep_1ms() { usleep(1000); }
-// ~/Library/Application Support/OB12, and the rom folder inside the bundle: see mac/ob12_mac.h.
-std::string user_folder(bool make) { return ob12mac::support_folder(make); }
-std::string rom_folder() { return ob12mac::rom_folder(); }
 #endif
-
-// The analog output channel of the main board (service manual, "OUTPUT STEREO CHANNEL" and "ANALOG
-// OUTPUTs", sheets 1/15 and 11/15): PCM1716 DAC, 3.1 Vpp at digital full scale; an MFB low pass with
-// gain 1 (R150 / R143 = 2K55 / 2K55); an inverting stage with gain 2.375 (R149 / R146 = 47K5 / 20K0),
-// 7.35 Vpp; C80 10u into R141 47K and C25 10u into R54 10K couple it. The op amps run on +-12 V, far
-// from 7.35 Vpp, so the path is linear: a gain and two DC blocks. The low passes (47 kHz, 70.5 kHz)
-// take about 0.5 dB at 20 kHz and are left out. The plug-in's full scale stays the DAC's, so the jack
-// level comes out 7.5 dB above it.
-struct AnalogOut {
-    static constexpr float gain = 47.5f / 20.0f;
-    float x1[2] = {}, y1[2] = {}, x2[2] = {}, y2[2] = {};
-    float a1 = 0, a2 = 0;  // one pole high pass coefficients at 48 kHz
-    AnalogOut() {
-        a1 = 1.f / (1.f + 6.2831853f * (1.f / (6.2831853f * 10e-6f * 47e3f)) / 48000.f);  // 0.34 Hz
-        a2 = 1.f / (1.f + 6.2831853f * (1.f / (6.2831853f * 10e-6f * 10e3f)) / 48000.f);  // 1.6 Hz
-    }
-    float run(int c, float x) {
-        float h1 = a1 * (y1[c] + x - x1[c]); x1[c] = x; y1[c] = h1;
-        float g = h1 * gain;
-        float h2 = a2 * (y2[c] + g - x2[c]); x2[c] = g; y2[c] = h2;
-        return h2;
-    }
-};
-
-// The machine and its feeding thread.
-struct Instrument {
-    std::unique_ptr<Engine> engine;
-    std::thread feeder;
-    std::atomic<bool> stop{false};
-    std::vector<float> ring = std::vector<float>(ring_size * 2);
-    std::atomic<uint32_t> written{0}, read{0};
-    std::atomic<long> underruns{0};
-    AnalogOut analog;
-    double position = 0, step = 1;  // resampling, frames of 48 kHz per host frame
-    float last[2] = {}, next[2] = {};
-
-    bool start() {
-        std::string rom = rom_folder();
-        if (!file_exists(rom + sep + "12cpu152-CPU-v1.52-FINAL.bin")) return false;
-#ifdef _WIN32
-        timeBeginPeriod(1);
-#endif
-        engine.reset(new Engine(rom));
-        // The unit's memory, one for every project, as on a unit: flash.bin in the user folder.
-        std::string folder = user_folder(true);
-        if (!folder.empty()) engine->set_flash_file(folder + sep + "flash.bin");
-        feeder = std::thread([this]() {
-#ifdef __APPLE__
-            pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-            pthread_setname_np("OB-12 engine");
-#endif
-            std::vector<int32_t> block(240 * 2);
-            // A host that stops asking for audio (transport stopped, no device, a frozen track) would
-            // leave the ring full and the machine standing: keys, the display and MIDI dead. After
-            // 200 ms without a read the machine goes on at its own pace, 240 frames every 5 ms, and
-            // that sound is dropped; the first read brings the ring back.
-            using clock = std::chrono::steady_clock;
-            uint32_t read_seen = 0;
-            clock::time_point read_at = clock::now();
-            while (!stop) {
-                uint32_t taken = read.load(std::memory_order_acquire);
-                uint32_t fill = written.load(std::memory_order_relaxed) - taken;
-                bool ready = engine->sounding_ready();
-                if (ready && fill >= (uint32_t)lead_frames) {
-                    clock::time_point now = clock::now();
-                    if (taken != read_seen) { read_seen = taken; read_at = now; }
-                    if (now - read_at < std::chrono::milliseconds(200)) { sleep_1ms(); continue; }
-                    engine->run(block.data(), 240);
-                    while (!stop && clock::now() - now < std::chrono::milliseconds(5)) sleep_1ms();
-                    continue;
-                }
-                read_seen = taken;
-                read_at = clock::now();
-                engine->run(block.data(), 240);
-                if (!ready) continue;
-                uint32_t w = written.load(std::memory_order_relaxed);
-                const float gain = PanelView::output_gain();  // the user's final gain, after the analog stage
-                for (int i = 0; i < 240; i++, w++) {
-                    ring[(w & (ring_size - 1)) * 2] = analog.run(0, block[i * 2] / 8388608.f) * gain;
-                    ring[(w & (ring_size - 1)) * 2 + 1] = analog.run(1, block[i * 2 + 1] / 8388608.f) * gain;
-                }
-                written.store(w, std::memory_order_release);
-            }
-        });
-        return true;
-    }
-    ~Instrument() {
-#ifdef _WIN32
-        timeEndPeriod(1);
-#endif
-        stop = true;
-        if (feeder.joinable()) feeder.join();
-        if (getenv("OB12_VST_LOG")) printf("written %u read %u underruns %ld\n", written.load(), read.load(), underruns.load());
-    }
-    bool pull() {
-        uint32_t r = read.load(std::memory_order_relaxed);
-        if (written.load(std::memory_order_acquire) == r) return false;
-        last[0] = next[0];
-        last[1] = next[1];
-        next[0] = ring[(r & (ring_size - 1)) * 2];
-        next[1] = ring[(r & (ring_size - 1)) * 2 + 1];
-        read.store(r + 1, std::memory_order_release);
-        return true;
-    }
-    void render(float* l, float* r, int n, bool wait) {
-        for (int i = 0; i < n; i++) {
-            position += step;
-            bool held = false;
-            while (position >= 1) {
-                while (!pull()) {
-                    if (wait && engine->sounding_ready()) { sleep_1ms(); continue; }
-                    held = true;
-                    break;
-                }
-                if (held) break;
-                position -= 1;
-            }
-            if (held) { underruns++; position = 0; l[i] = 0; if (r) r[i] = 0; continue; }
-            float a = (float)position;
-            l[i] = last[0] + (next[0] - last[0]) * a;
-            if (r) r[i] = last[1] + (next[1] - last[1]) * a;
-        }
-    }
-};
 
 class Plugin;
 static FILE* midi_log();
@@ -250,31 +80,6 @@ static FILE* midi_log() {
     // Past the limit the file stays open (another thread may hold it) but takes no more.
     if (f && ++lines > 20000) return nullptr;
     return f;
-}
-
-constexpr int min_editor_width = 600;
-
-// The chosen size is the user's, so it lives per user, not in the project.
-static std::string editor_width_file(bool make_folder) {
-    std::string folder = user_folder(make_folder);
-    if (folder.empty()) return "";
-    return folder + sep + "editor_width.txt";
-}
-
-static int load_editor_width() {
-    int width = PanelView::base_width;
-    if (FILE* f = fopen(editor_width_file(false).c_str(), "r")) {
-        if (fscanf(f, "%d", &width) != 1) width = PanelView::base_width;
-        fclose(f);
-    }
-    return std::clamp(width, min_editor_width, 6000);
-}
-
-static void save_editor_width(int width) {
-    if (FILE* f = fopen(editor_width_file(true).c_str(), "w")) {
-        fprintf(f, "%d\n", width);
-        fclose(f);
-    }
 }
 
 class Editor final : public IPlugView {

@@ -2388,28 +2388,7 @@ struct Canvas {
     }
     NSMenuItem* gain_item = [menu addItemWithTitle:[NSString stringWithFormat:@"Output gain (now %@%d dB)", now_db ? @"+" : @"", now_db] action:nil keyEquivalent:@""];
     gain_item.submenu = gain;
-    NSMenu* skins = [[NSMenu alloc] initWithTitle:@"Display and lamps"];
-    for (int i = 0; i < panel_skin_count; i++) {
-        NSMenuItem* item = [skins addItemWithTitle:[NSString stringWithUTF8String:panel_skins[i].name] action:@selector(setSkin:) keyEquivalent:@""];
-        item.target = self;
-        item.tag = i;
-        item.state = i == current_skin() ? NSControlStateValueOn : NSControlStateValueOff;
-    }
-    [menu addItemWithTitle:@"Display and lamps" action:nil keyEquivalent:@""].submenu = skins;
-    NSMenu* colours = [[NSMenu alloc] initWithTitle:@"Panel"];
-    for (int i = 0; i < panel_colour_count; i++) {
-        NSMenuItem* item = [colours addItemWithTitle:[NSString stringWithUTF8String:panel_colour_sets[i].name] action:@selector(setColours:) keyEquivalent:@""];
-        item.target = self;
-        item.tag = i;
-        item.state = i == current_colours() ? NSControlStateValueOn : NSControlStateValueOff;
-    }
-    if (photo_available) {
-        NSMenuItem* item = [colours addItemWithTitle:@"Photo" action:@selector(setColours:) keyEquivalent:@""];
-        item.target = self;
-        item.tag = panel_colour_count;
-        item.state = current_colours() == panel_colour_count ? NSControlStateValueOn : NSControlStateValueOff;
-    }
-    [menu addItemWithTitle:@"Panel" action:nil keyEquivalent:@""].submenu = colours;
+    // The panel and the display are chosen on the preferences page, not here.
     [menu addItem:[NSMenuItem separatorItem]];
     for (int percent : scale_percents) {
         NSMenuItem* item = [menu addItemWithTitle:[NSString stringWithFormat:@"%d%%", percent] action:@selector(setScale:) keyEquivalent:@""];

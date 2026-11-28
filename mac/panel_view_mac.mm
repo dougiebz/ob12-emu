@@ -1107,6 +1107,7 @@ struct PanelArt {
         // The display and the lamps.
         text(head, @"DISPLAY AND LAMPS", 22, 128, 300, 12, dim);
         for (int i = 0; i < panel_skin_count; i++) {
+            const float tw = std::min(108.f, 606.f / panel_skin_count - 12);  // the row keeps clear of the right-hand column
             float x = 22 + i * (tw + 12), y = 144;
             const PanelSkin& k = panel_skins[i];
             set_fill(c, 0xff222327);

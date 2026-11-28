@@ -841,6 +841,16 @@ struct PanelView::Impl {
                 t->DrawText(L"OB•12", 5, name, D2D1::RectF(250 * s, (panel_frame_h + 350) * s, 540 * s, (panel_frame_h + 428) * s), paint);
                 name->Release();
             }
+            // Left of it, where the unit carries its maker's name, the emulator's author: a heavy serif
+            // wordmark of our own drawing, on the model name's baseline.
+            IDWriteTextFormat* maker = nullptr;
+            if (dw) dw->CreateTextFormat(L"Georgia", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 46 * s, L"", &maker);
+            if (maker) {
+                maker->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+                maker->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                t->DrawText(L"Tuth", 4, maker, D2D1::RectF(100 * s, (panel_frame_h + 360) * s, 300 * s, (panel_frame_h + 428) * s), paint);
+                maker->Release();
+            }
         }
         if (label) label->Release();
         if (title) title->Release();

@@ -1337,26 +1337,21 @@ struct PanelView::Impl {
         target->DrawEllipse(D2D1::Ellipse(c, r * 0.44f, r * 0.44f), brush, r * 0.24f);
     }
 
-    // The about page, in place of the preferences page: the version, and who made what, each with a
-    // link that opens in the browser.
-    bool about_open = false;
+    // Who made what, under the preferences: each credit with a link that opens in the browser.
     void open_link(int index) {
         if (index < 0 || index >= (int)(sizeof panel_credits / sizeof panel_credits[0])) return;
         std::wstring url = L"https://";
         for (const char* p = panel_credits[index].link; *p; p++) url += (wchar_t)*p;
         ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
-    void draw_about() {
+    void draw_credits(float top) {
         const float u = width / 1000.f;
         IDWriteFactory* dw = nullptr;
         DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)&dw);
-        IDWriteTextFormat* title = nullptr, *name = nullptr, *body = nullptr, *label = nullptr;
+        IDWriteTextFormat* name = nullptr, *body = nullptr;
         if (dw) {
-            dw->CreateTextFormat(L"Arial", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15 * u, L"", &title);
             dw->CreateTextFormat(L"Arial", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 8.5f * u, L"", &name);
             dw->CreateTextFormat(L"Arial", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 8.5f * u, L"", &body);
-            dw->CreateTextFormat(L"Arial", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_CONDENSED, 8 * u, L"", &label);
-            if (label) { label->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER); label->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); }
         }
         auto box = [&](float x, float y, float w, float h) { return D2D1::RectF(x * u, y * u, (x + w) * u, (y + h) * u); };
         auto text = [&](IDWriteTextFormat* f, const char* str, float x, float y, float w, float h, uint32_t argb) {
@@ -1366,28 +1361,29 @@ struct PanelView::Impl {
             brush->SetColor(color(argb));
             target->DrawText(wide, (UINT32)wcslen(wide), f, box(x, y, w, h), brush);
         };
-        const uint32_t ink = 0xffe6e7ea, dim = 0xff8d9097, accent = 0xfff6c416;
-        char version[64];
-        snprintf(version, sizeof version, "version %s", panel_version);
-        text(title, "About OB-12", 22, 10, 400, 22, ink);
-        text(name, version, 150, 16, 300, 12, dim);
-        float y = 44;
+        float y = top;
         int index = 0;
         for (const PanelCredit& c : panel_credits) {
-            text(name, c.who, 22, y, 150, 12, accent);
+            text(name, c.who, 22, y, 150, 12, 0xfff6c416);
             if (c.link[0]) {
                 text(body, c.link, 172, y, 205, 12, 0xff7db4ff);
                 prefs_hits.push_back({box(172, y - 2, 205, 15), 11, index});
             }
-            text(body, c.what, 382, y, 600, 12, ink);
+            text(body, c.what, 382, y, 600, 12, 0xffe6e7ea);
             y += 17;
             index++;
         }
-        brush->SetColor(color(accent));
-        target->FillRoundedRectangle(D2D1::RoundedRect(box(868, 176, 110, 30), 4 * u, 4 * u), brush);
-        text(label, "BACK", 868, 176, 110, 30, 0xff141518);
-        prefs_hits.push_back({box(868, 176, 110, 30), 10, 0});
-        release(title); release(name); release(body); release(label); release(dw);
+        release(name); release(body); release(dw);
+    }
+
+    // The preferences page is drawn at the keyboard section's shape whether that is shown or not, so
+    // its lower part always has room for the credits: opening or closing it asks the owner for the
+    // same width again, which gives the height that goes with it.
+    void set_prefs(bool open) {
+        if (open == prefs_open) return;
+        prefs_open = open;
+        if (!bottom_on() && width_request) width_request(width);
+        InvalidateRect(window, nullptr, FALSE);
     }
 
     void draw_prefs() {
@@ -1395,7 +1391,6 @@ struct PanelView::Impl {
         const float u = width / 1000.f;
         target->SetTransform(D2D1::Matrix3x2F::Identity());
         target->Clear(D2D1::ColorF(0x141518));
-        if (about_open) { draw_about(); return; }
         IDWriteFactory* dw = nullptr;
         DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)&dw);
         IDWriteTextFormat* title = nullptr, *head = nullptr, *label = nullptr;
@@ -1529,7 +1524,7 @@ struct PanelView::Impl {
             wchar_t dump[64];
             swprintf(dump, 64, L"SAVE MIDI OUT SYSEX (%zu BYTES)...", sent);
             struct Act { const wchar_t* text; int kind; float x, w; };
-            const Act acts[] = {{L"LOAD .SYX / .MID INTO MIDI IN...", 6, 22, 190}, {dump, 7, 220, 200}, {L"RESET MEMORY TO FACTORY...", 8, 428, 180}, {L"ABOUT", 9, rx, 100}};
+            const Act acts[] = {{L"LOAD .SYX / .MID INTO MIDI IN...", 6, 22, 190}, {dump, 7, 220, 200}, {L"RESET MEMORY TO FACTORY...", 8, 428, 180}};
             for (const Act& a : acts) {
                 bool off = a.kind == 7 && !sent;
                 brush->SetColor(color(0xff2f3136));
@@ -1539,14 +1534,18 @@ struct PanelView::Impl {
             }
         }
 
-        // Back to the panel.
+        // Back to the panel: at the bottom right of the upper part, as high as every other button.
         brush->SetColor(color(accent));
-        target->FillRoundedRectangle(D2D1::RoundedRect(box(rx + rw - 110, 176, 110, 30), 4 * u, 4 * u), brush);
-        text(label, L"DONE", rx + rw - 110, 176, 110, 30, 0xff141518);
-        prefs_hits.push_back({box(rx + rw - 110, 176, 110, 30), 4, 0});
-        text(label, L"Choices apply at once and are kept for every project.", rx, 182, rw - 120, 18, dim);
+        target->FillRoundedRectangle(D2D1::RoundedRect(box(rx + rw - 110, 214, 110, 22), 3 * u, 3 * u), brush);
+        text(label, L"DONE", rx + rw - 110, 214, 110, 22, 0xff141518);
+        prefs_hits.push_back({box(rx + rw - 110, 214, 110, 22), 4, 0});
 
+        // Under a rule, who made what.
+        brush->SetColor(color(0xff2f3136));
+        target->FillRectangle(box(22, 248, 956, 0.8f), brush);
+        text(head, L"ABOUT", 22, 258, 200, 12, dim);
         release(title); release(head); release(label); release(dw);
+        draw_credits(276);
     }
 
     // The view grows or shrinks by the keyboard section: the owner is asked for the same width again,
@@ -1571,13 +1570,11 @@ struct PanelView::Impl {
         else if (kind == 1) write_skin(value);
         else if (kind == 2) write_gain(value);
         else if (kind == 3) { if (width_request) width_request(PanelView::base_width * value / 100); }
-        else if (kind == 4) prefs_open = about_open = false;
+        else if (kind == 4) set_prefs(false);
         else if (kind == 5) set_bottom(value != 0);
         else if (kind == 6) load_sysex();
         else if (kind == 7) save_dump();
         else if (kind == 8) reset_memory();
-        else if (kind == 9) about_open = true;
-        else if (kind == 10) about_open = false;
         else if (kind == 11) open_link(value);
         InvalidateRect(window, nullptr, FALSE);
     }
@@ -1658,8 +1655,7 @@ struct PanelView::Impl {
         if (prefs_open) { prefs_click((float)x, (float)y); return; }
         D2D1_RECT_F gear = gear_box();
         if (x >= gear.left && x <= gear.right && y >= gear.top && y <= gear.bottom) {
-            prefs_open = true;
-            InvalidateRect(window, nullptr, FALSE);
+            set_prefs(true);
             return;
         }
         if (bottom_down(x / sx(), y / sx())) { InvalidateRect(window, nullptr, FALSE); return; }
@@ -1738,7 +1734,7 @@ struct PanelView::Impl {
             if (lparam != 0 || HIWORD(wparam) != 0) break;
             int percent = (int)LOWORD(wparam) - scale_command;
             if (LOWORD(wparam) == bottom_command) { self->set_bottom(!bottom_on()); return 0; }
-            if (LOWORD(wparam) == prefs_command) { self->prefs_open = !self->prefs_open; InvalidateRect(hwnd, nullptr, FALSE); return 0; }
+            if (LOWORD(wparam) == prefs_command) { self->set_prefs(!self->prefs_open); return 0; }
             if (LOWORD(wparam) == syx_command) { self->load_sysex(); return 0; }
             if (LOWORD(wparam) == factory_command) { self->reset_memory(); return 0; }
             if (LOWORD(wparam) == dump_command) { self->save_dump(); return 0; }
@@ -1766,7 +1762,7 @@ struct PanelView::Impl {
 PanelView::PanelView(Engine& engine, const std::string& art_file) : impl(new Impl(engine)) {
     D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &impl->factory);
     impl->load(art_file);
-    if (const char* page = getenv("OB12_PANEL_PREFS")) { impl->prefs_open = true; impl->about_open = atoi(page) == 2; }  // study: a shot of the preferences page (2: the about page)
+    if (const char* page = getenv("OB12_PANEL_PREFS")) impl->prefs_open = true;  // study: a shot of the preferences page
     {  // the photo skin's folder: beside the rom folder the art file is in
         std::string folder = art_file.substr(0, art_file.find_last_of("\\/"));
         folder = folder.substr(0, folder.find_last_of("\\/")) + "\\skin";
@@ -1840,6 +1836,9 @@ int PanelView::output_gain_db() {
 }
 float PanelView::output_gain() { return powf(10.f, output_gain_db() / 20.f); }
 
-float PanelView::aspect() const { return impl->art_w * (1 + impl->col_w() / panel_frame_w) / (impl->art_h * tall()); }
+float PanelView::aspect() const {
+    if (impl->prefs_open) return impl->art_w / (impl->art_h * (1 + bottom_h / panel_frame_h));  // the preferences page: the shape with the keyboard section
+    return impl->art_w * (1 + impl->col_w() / panel_frame_w) / (impl->art_h * tall());
+}
 
 void PanelView::on_width_request(std::function<void(int)> request) { impl->width_request = std::move(request); }

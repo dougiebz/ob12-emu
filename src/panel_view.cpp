@@ -194,6 +194,8 @@ struct PanelView::Impl {
     ID2D1Bitmap* photo_kb[4] = {};  // optional: white and black keys, at rest and pressed
     ID2D1Bitmap* photo_kb_mid[2] = {};  // optional with them: white and black keys half way down
     bool kb_tried = false;  // the key pictures were looked for with this render target
+    ID2D1Bitmap* photo_maker = nullptr;  // optional maker.png: the author's nameplate, a mask filled with the print color
+    bool maker_tried = false;
     // More pictures of a key, so that neighbours differ: key_white_2.png, key_white_down_2.png ... up to
     // _4, in the order at rest, down, (black) at rest, down, (white) half way, (black) half way.
     ID2D1Bitmap* photo_kb_more[3][6] = {};
@@ -843,8 +845,17 @@ struct PanelView::Impl {
             }
             // Left of it, where the unit carries its maker's name, the emulator's author: a heavy serif
             // wordmark of our own drawing, on the model name's baseline.
+            // With maker.png in the skin folder it is that nameplate (emblem and lettering), 46 units high.
+            if (photo_available && target && !maker_tried) { maker_tried = true; photo_maker = load_image(L"maker.png"); }
             IDWriteTextFormat* maker = nullptr;
-            if (dw) dw->CreateTextFormat(L"Georgia", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 46 * s, L"", &maker);
+            if (photo_maker) {
+                D2D1_SIZE_F size = photo_maker->GetSize();
+                float h = 46, w = h * size.width / std::max(1.f, size.height);
+                D2D1_RECT_F to = D2D1::RectF((302 - w) * s, (panel_frame_h + 394 - h / 2) * s, 302 * s, (panel_frame_h + 394 + h / 2) * s);
+                t->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);  // an opacity mask asks for it
+                t->FillOpacityMask(photo_maker, paint, D2D1_OPACITY_MASK_CONTENT_GRAPHICS, &to, nullptr);
+                t->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            } else if (dw) dw->CreateTextFormat(L"Georgia", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 46 * s, L"", &maker);
             if (maker) {
                 maker->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
                 maker->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -876,6 +887,8 @@ struct PanelView::Impl {
         for (auto& b : photo_kb) release(b);
         for (auto& b : photo_kb_mid) release(b);
         for (auto& row : photo_kb_more) for (auto& b : row) release(b);
+        release(photo_maker);
+        maker_tried = false;
         kb_tried = false;
         release(photo_brush); release(photo_surface); release(photo_knob); release(photo_cap); release(photo_key); release(photo_wheel);
         release(art); release(lcd); release(brush); release(target);

@@ -1076,10 +1076,16 @@ struct PanelArt {
         text_from(title, ns_colour(ink), @"About OB-12", 22 * u, 10 * u);
         text_from(name, ns_colour(dim), [NSString stringWithFormat:@"version %s", panel_version], 150 * u, 16 * u);
         float y = 44;
+        int index = 0;
         for (const PanelCredit& credit : panel_credits) {
             text_from(name, ns_colour(accent), [NSString stringWithUTF8String:credit.who], 22 * u, y * u);
-            text_from(body, ns_colour(ink), [NSString stringWithUTF8String:credit.what], 172 * u, y * u);
+            if (credit.link[0]) {  // a link, opened in the browser by a click
+                text_from(body, ns_colour(0xff7db4ff), [NSString stringWithUTF8String:credit.link], 172 * u, y * u);
+                prefs_hits.push_back({CGRectMake(172 * u, (y - 2) * u, 205 * u, 15 * u), 11, index});
+            }
+            text_from(body, ns_colour(ink), [NSString stringWithUTF8String:credit.what], 382 * u, y * u);
             y += 17;
+            index++;
         }
         CGRect back = CGRectMake(868 * u, 176 * u, 110 * u, 30 * u);
         set_fill(c, accent);
@@ -1255,6 +1261,10 @@ struct PanelArt {
         else if (kind >= 6 && kind <= 8) return -kind;
         else if (kind == 9) about_open = true;
         else if (kind == 10) about_open = false;
+        else if (kind == 11 && value >= 0 && value < (int)(sizeof panel_credits / sizeof panel_credits[0])) {
+            NSURL* url = [NSURL URLWithString:[NSString stringWithFormat:@"https://%s", panel_credits[value].link]];
+            if (url) [[NSWorkspace sharedWorkspace] openURL:url];
+        }
         return 0;
     }
 

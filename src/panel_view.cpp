@@ -993,7 +993,10 @@ struct PanelView::Impl {
         if (const char* v = getenv("OB12_PANEL_SHOT_VALUE"))  // study: every pot at this value, 0-255
             for (int& value : pot_value) value = atoi(v);
         if (const char* k = getenv("OB12_PANEL_SHOT_KEY")) down_key = atoi(k);  // study: this key of panel_keys shown as held
-        if (const char* n = getenv("OB12_PANEL_SHOT_NOTE")) kb_note = atoi(n);  // study: this note of the keyboard section shown as held
+        if (const char* n = getenv("OB12_PANEL_SHOT_NOTE")) {  // study: this note of the keyboard section shown as held
+            kb_note = atoi(n);
+            if (const char* t = getenv("OB12_PANEL_SHOT_TRAVEL")) kb_travel[kb_note & 127] = (float)atof(t) - 0.5f;  // and this far down
+        }
         drop_target();
         IWICImagingFactory* wic = nullptr;
         IWICBitmap* bitmap = nullptr;
@@ -1044,6 +1047,7 @@ struct PanelView::Impl {
     // keyboard on MIDI IN would. Frame units from the window's left edge; the panel ends at 687.
     bool bottom_shown = false;
     int kb_note = -1;         // the key held by the mouse, a MIDI note
+    float kb_travel[128] = {};  // how far down each key is drawn, 0 to 1: two frames of travel each way
     int wheel_drag = 0;       // 1 pitch, 2 modulation
     float pitch_pos = 0;      // -1 to 1, springs back
     float mod_pos = 0;        // 0 to 1, stays
@@ -1150,10 +1154,17 @@ struct PanelView::Impl {
         brush->SetColor(color(0xff0b0b0d));
         target->FillRectangle(rect(kx0 - 10, ky0 - 16, kx1 + 10, ky1 + 8), brush);
         const bool photo_keys = photo_shown && photo_kb[0] && photo_kb[1] && photo_kb[2] && photo_kb[3];
+        for (int n = 36; n <= 84; n++)  // a key goes down and comes up over two frames, not at once
+            kb_travel[n] = std::max(0.f, std::min(1.f, kb_travel[n] + (kb_note == n ? 0.5f : -0.5f)));
+        // Between its two pictures a key is the one at rest with the pressed one faded over it.
+        auto key_image = [&](int up, float travel, const D2D1_RECT_F& box) {
+            if (travel < 1) target->DrawBitmap(photo_kb[up], box, 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            if (travel > 0) target->DrawBitmap(photo_kb[up + 1], box, travel, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        };
         for (int w = 0; w < 29; w++) {
             bool held = kb_note == white_note(w);
             if (photo_keys) {
-                target->DrawBitmap(photo_kb[held ? 1 : 0], rect(kx0 + w * ww + 0.8f, ky0, kx0 + (w + 1) * ww - 0.8f, ky1), 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                key_image(0, kb_travel[white_note(w)], rect(kx0 + w * ww + 0.8f, ky0, kx0 + (w + 1) * ww - 0.8f, ky1));
                 continue;
             }
             brush->SetColor(color(held ? 0xffc9c6bc : 0xfff3f1e9));
@@ -1166,9 +1177,10 @@ struct PanelView::Impl {
             float cx = kx0 + (w + 1) * ww, y1 = ky0 + (ky1 - ky0) * 0.62f;
             bool held = kb_note == white_note(w) + 1;
             if (photo_keys) {
-                brush->SetColor(D2D1::ColorF(0, 0, 0, held ? 0.18f : 0.38f));  // its shadow on the whites, to the right and below
+                float travel = kb_travel[white_note(w) + 1];
+                brush->SetColor(D2D1::ColorF(0, 0, 0, 0.38f - 0.20f * travel));  // its shadow on the whites, to the right and below
                 target->FillRoundedRectangle(D2D1::RoundedRect(rect(cx - ww * 0.26f, ky0, cx + ww * 0.36f, y1 + 6), 3 * s, 3 * s), brush);
-                target->DrawBitmap(photo_kb[held ? 3 : 2], rect(cx - ww * 0.3f, ky0 - 4, cx + ww * 0.3f, y1), 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                key_image(2, travel, rect(cx - ww * 0.3f, ky0 - 4, cx + ww * 0.3f, y1));
                 continue;
             }
             brush->SetColor(color(0xff0d0d0f));

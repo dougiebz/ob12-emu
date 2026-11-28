@@ -1209,14 +1209,26 @@ struct PanelArt {
         }
 
         // The keyboard section under the panel.
-        text(head, @"KEYBOARD SECTION", rx, 150, 150, 12, dim);
-        for (int i = 0; i < 2; i++) {
-            float x = rx + 150 + i * 62;
-            bool on = (bottom_on() ? 1 : 0) == i;
+        // A checkbox, a row below the sizes; its name is part of it.
+        {
+            const float cy = 172;
+            bool on = bottom_on();
             set_fill(c, on ? accent : 0xff2f3136);
-            fill_round(c, box(x, 145, 56, 22), 3 * u);
-            text(label, i ? @"On" : @"Off", x, 145, 56, 22, on ? 0xff141518 : ink);
-            prefs_hits.push_back({box(x, 145, 56, 22), 5, i});
+            fill_round(c, box(rx, cy, 14, 14), 2.5f * u);
+            if (on) {
+                set_stroke(c, 0xff141518);
+                CGContextSetLineWidth(c, 1.8f * u);
+                CGContextMoveToPoint(c, (rx + 3.2f) * u, (cy + 7.4f) * u);
+                CGContextAddLineToPoint(c, (rx + 6) * u, (cy + 10.2f) * u);
+                CGContextAddLineToPoint(c, (rx + 11) * u, (cy + 3.8f) * u);
+                CGContextStrokePath(c);
+            } else {
+                set_stroke(c, 0xff5a5d65);
+                CGContextSetLineWidth(c, 1.f * u);
+                stroke_round(c, box(rx, cy, 14, 14), 2.5f * u);
+            }
+            text(head, @"KEYBOARD SECTION", rx + 22, cy + 2, 150, 12, on ? ink : dim);
+            prefs_hits.push_back({box(rx - 4, cy - 4, 150, 22), 5, on ? 0 : 1});
         }
 
         // The rest of the menu: files into and out of the unit's MIDI, its memory, and the about page.

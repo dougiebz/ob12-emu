@@ -845,12 +845,12 @@ struct PanelView::Impl {
             }
             // Left of it, where the unit carries its maker's name, the emulator's author: a heavy serif
             // wordmark of our own drawing, on the model name's baseline.
-            // With maker.png in the skin folder it is that nameplate (emblem and lettering), 40 units high, on the middle line of the model's name.
+            // With maker.png in the skin folder it is that nameplate (emblem and lettering), 46 units high, on the middle line of the model's name.
             if (photo_available && target && !maker_tried) { maker_tried = true; photo_maker = load_image(L"maker.png"); }
             IDWriteTextFormat* maker = nullptr;
             if (photo_maker) {
                 D2D1_SIZE_F size = photo_maker->GetSize();
-                float h = 40, w = h * size.width / std::max(1.f, size.height);
+                float h = 46, w = h * size.width / std::max(1.f, size.height);
                 D2D1_RECT_F to = D2D1::RectF((290 - w) * s, (panel_frame_h + 391.5f - h / 2) * s, 290 * s, (panel_frame_h + 391.5f + h / 2) * s);
                 t->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);  // an opacity mask asks for it
                 t->FillOpacityMask(photo_maker, paint, D2D1_OPACITY_MASK_CONTENT_GRAPHICS, &to, nullptr);

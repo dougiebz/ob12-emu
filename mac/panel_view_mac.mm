@@ -815,7 +815,7 @@ struct PanelArt {
         }
         if (down_key >= 0) {
             const PanelKey& k = panel_keys[down_key];
-            CGContextSetRGBFillColor(c, 0.85f, 0.1f, 0.1f, 0.45f);
+            CGContextSetRGBFillColor(c, skin.lamp[0], skin.lamp[1], skin.lamp[2], 0.45f);  // in the lamps' colour
             CGContextFillEllipseInRect(c, CGRectMake((k.x - 21) * s, (k.y - 12) * s, 42 * s, 24 * s));
         }
         CGContextRestoreGState(c);

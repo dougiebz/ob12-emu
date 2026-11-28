@@ -42,6 +42,9 @@ The comparison tools build only against a local copy you supply (`tools/build_co
 
 Needs Visual Studio 2022 Build Tools with clang-cl and Python 3. The VST3 build also needs the
 Steinberg VST3 SDK, set in `OB12_VST3SDK`. The batch files hold the author's paths, so adjust them.
+The CLAP build (`tools/build_clap.bat`, after the same two) needs the CLAP headers
+(github.com/free-audio/clap, MIT), set in `OB12_CLAPSDK`. It writes `OB12.clap`, one file; the `rom`
+folder goes beside it.
 
 1. Decode the firmware:
    `python tools/ob12_sysex.py <folder with the update .mid files>/*.mid -o rom`

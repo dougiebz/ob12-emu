@@ -118,6 +118,7 @@ void write_skin(int i) {
 }
 
 // The panel's own colours, chosen and kept the same way.
+std::atomic<bool> photo_available{false};  // the photo skin's images are there (set when a panel is made)
 std::atomic<int> colours_index{-1};
 std::string colours_file(bool make_folder) {
     std::string name = skin_file(make_folder);
@@ -126,8 +127,9 @@ std::string colours_file(bool make_folder) {
 int current_colours() {
     int i = colours_index.load();
     if (i < 0) {
-        i = 0;
-        if (FILE* f = fopen(colours_file(false).c_str(), "r")) { if (fscanf(f, "%d", &i) != 1) i = 0; fclose(f); }
+        const int first = photo_available ? panel_colour_count : 0;  // never chosen: the photo skin, where its images are
+        i = first;
+        if (FILE* f = fopen(colours_file(false).c_str(), "r")) { if (fscanf(f, "%d", &i) != 1) i = first; fclose(f); }
         if (i < 0 || i > panel_colour_count) i = 0;  // panel_colour_count itself: the photo skin
         colours_index = i;
     }
@@ -140,10 +142,9 @@ void write_colours(int i) {
 // The photo skin: images in a folder named skin beside the rom folder (surface.png, knob.png,
 // slider_cap.png, key.png, data_wheel.png). The panel offers it only when they are there; it keeps
 // the unit's own colours for the print, which stays the vector art.
-std::atomic<bool> photo_available{false};
 bool photo_on() { return photo_available && current_colours() == panel_colour_count; }
 // The keyboard section: the part of the unit below the panel, with the two wheels, the ribbon and
-// the 49 keys. Off as the panel was; a user setting (keyboard_section.txt). bottom_h is its height in
+// the 49 keys. Shown unless the user turns it off (keyboard_section.txt). bottom_h is its height in
 // frame units, under the panel's 687.
 constexpr float bottom_h = 440;
 std::atomic<int> bottom_index{-1};
@@ -154,8 +155,8 @@ std::string bottom_file(bool make_folder) {
 bool bottom_on() {
     int i = bottom_index.load();
     if (i < 0) {
-        i = 0;
-        if (FILE* f = fopen(bottom_file(false).c_str(), "r")) { if (fscanf(f, "%d", &i) != 1) i = 0; fclose(f); }
+        i = 1;  // never chosen: shown
+        if (FILE* f = fopen(bottom_file(false).c_str(), "r")) { if (fscanf(f, "%d", &i) != 1) i = 1; fclose(f); }
         i = i ? 1 : 0;
         bottom_index = i;
     }
@@ -189,6 +190,7 @@ struct PanelView::Impl {
     ID2D1BitmapBrush* photo_brush = nullptr;
     ID2D1Bitmap* photo_kb[4] = {};  // optional: white and black keys, at rest and pressed
     ID2D1Bitmap* photo_kb_mid[2] = {};  // optional with them: white and black keys half way down
+    bool kb_tried = false;  // the key pictures were looked for with this render target
     bool photo_shown = false;  // the art layer was made for the photo skin
     ID2D1Bitmap* lcd = nullptr;
     ID2D1SolidColorBrush* brush = nullptr;
@@ -604,16 +606,25 @@ struct PanelView::Impl {
             photo_cap = load_image(L"slider_cap.png");
             photo_key = load_image(L"key.png");
             photo_wheel = load_image(L"data_wheel.png");
+            if (photo_surface)
+                target->CreateBitmapBrush(photo_surface, D2D1::BitmapBrushProperties(D2D1_EXTEND_MODE_WRAP, D2D1_EXTEND_MODE_WRAP), &photo_brush);
+        }
+        return photo_brush && photo_knob && photo_cap && photo_key && photo_wheel;
+    }
+
+    // The photographed keys go with every panel but the unit's own colours, whose keys are drawn.
+    bool keys_ready() {
+        if (!photo_available || current_colours() == 0 || !target) return false;
+        if (!kb_tried) {
+            kb_tried = true;
             photo_kb[0] = load_image(L"key_white.png");
             photo_kb[1] = load_image(L"key_white_down.png");
             photo_kb[2] = load_image(L"key_black.png");
             photo_kb[3] = load_image(L"key_black_down.png");
             photo_kb_mid[0] = load_image(L"key_white_mid.png");
             photo_kb_mid[1] = load_image(L"key_black_mid.png");
-            if (photo_surface)
-                target->CreateBitmapBrush(photo_surface, D2D1::BitmapBrushProperties(D2D1_EXTEND_MODE_WRAP, D2D1_EXTEND_MODE_WRAP), &photo_brush);
         }
-        return photo_brush && photo_knob && photo_cap && photo_key && photo_wheel;
+        return photo_kb[0] && photo_kb[1] && photo_kb[2] && photo_kb[3];
     }
 
     // The surface tile covers 1400 frame units, so its grain keeps its size against the controls.
@@ -840,6 +851,7 @@ struct PanelView::Impl {
         live_layers.clear();
         for (auto& b : photo_kb) release(b);
         for (auto& b : photo_kb_mid) release(b);
+        kb_tried = false;
         release(photo_brush); release(photo_surface); release(photo_knob); release(photo_cap); release(photo_key); release(photo_wheel);
         release(art); release(lcd); release(brush); release(target);
         hwnd_target = nullptr;
@@ -1201,7 +1213,7 @@ struct PanelView::Impl {
             if (sharp_after(w)) target->FillRectangle(rect(kx0 + (w + 1) * ww - ww * 0.3f, by0 + 3, kx0 + (w + 1) * ww + ww * 0.3f, by1), brush);
         brush->SetColor(color(0xff0b0b0d));
         target->FillRectangle(rect(kx0 - 6, by1, kx1 + 6, ky1), brush);
-        const bool photo_keys = photo_shown && photo_kb[0] && photo_kb[1] && photo_kb[2] && photo_kb[3];
+        const bool photo_keys = keys_ready();
         // A key goes down and comes up in about an eighth of a second, through its half way picture.
         ULONGLONG now = GetTickCount64();
         float step = kb_frozen ? 0 : std::min(0.5f, (float)(now - kb_tick) / 120.f);

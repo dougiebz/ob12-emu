@@ -1422,6 +1422,7 @@ struct PanelView::Impl {
         const float tw = 108, th = 62;
         int panels = panel_colour_count + (photo_available ? 1 : 0);
         for (int i = 0; i < panels; i++) {
+            const float tw = std::min(108.f, 606.f / panels - 12);  // the row keeps clear of the right-hand column
             float x = 22 + i * (tw + 12), y = 54;
             bool photo = i == panel_colour_count;
             const PanelColours& c = panel_colour_sets[photo ? 0 : i];
@@ -1433,7 +1434,7 @@ struct PanelView::Impl {
             target->DrawRoundedRectangle(D2D1::RoundedRect(box(x + 6, y + 6, tw - 12, th - 26), 3 * u, 3 * u), brush, 0.9f * u);
             int g = 0x14 + c.lift;
             for (int k = 0; k < 3; k++) {  // three knobs, as the panel wears them
-                D2D1_POINT_2F at = D2D1::Point2F((x + 26 + k * 28) * u, (y + 24) * u);
+                D2D1_POINT_2F at = D2D1::Point2F((x + tw * (0.24f + 0.26f * k)) * u, (y + 24) * u);
                 if (photo && photo_knob) target->DrawBitmap(photo_knob, D2D1::RectF(at.x - 9 * u, at.y - 9 * u, at.x + 9 * u, at.y + 9 * u), 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                 else {
                     brush->SetColor(D2D1::ColorF(g / 255.f, g / 255.f, (g + 2) / 255.f));

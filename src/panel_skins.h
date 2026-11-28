@@ -20,6 +20,7 @@ constexpr PanelSkin panel_skins[] = {
     {"LCD green", {0xa3, 0xd3, 0x6b}, {0x95, 0xc2, 0x63}, {0x16, 0x24, 0x18}, {1.f, 0.15f, 0.08f}, {1.f, 0.16f, 0.1f}, {1.f, 0.75f, 0.6f}},
 };
 constexpr int panel_skin_count = sizeof panel_skins / sizeof panel_skins[0];
+constexpr int panel_skin_first = 5;  // the display a panel never set up opens with: the green LCD
 
 // The colours of the panel itself: its paint and its print, A R G B. 0 is the unit, royal blue with
 // cream print. lift is added to the greys of the knobs, caps and keys, which are near black on the

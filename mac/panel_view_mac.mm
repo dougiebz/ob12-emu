@@ -293,6 +293,10 @@ struct PanelArt {
     CGImageRef photo_kb_mid[2] = {};  // optional with them: white and black keys half way down
     bool photo_loaded = false;
     bool kb_loaded = false;  // the key pictures were looked for
+    // More pictures of a key, so that neighbours differ: key_white_2.png, key_white_down_2.png ... up to
+    // _4, in the order at rest, down, (black) at rest, down, (white) half way, (black) half way.
+    CGImageRef photo_kb_more[3][6] = {};
+    int kb_whites = 1, kb_blacks = 1;  // how many pictures of a white key and of a black key there are
     bool photo_shown = false;  // the art layer was made for the photo skin
     bool photo_state = false, bottom_shown = false;  // the settings the view was last laid out for
 
@@ -339,6 +343,7 @@ struct PanelArt {
         forget_zoom_layer();
         for (CGImageRef image : {photo_surface, photo_knob, photo_cap, photo_key, photo_wheel, photo_kb[0], photo_kb[1], photo_kb[2], photo_kb[3], photo_kb_mid[0], photo_kb_mid[1]})
             if (image) CGImageRelease(image);
+        for (auto& row : photo_kb_more) for (CGImageRef image : row) if (image) CGImageRelease(image);
     }
 
     void load(const std::string& path) {
@@ -703,6 +708,13 @@ struct PanelArt {
             photo_kb[3] = load_png(skin_folder + "/key_black_down.png");
             photo_kb_mid[0] = load_png(skin_folder + "/key_white_mid.png");
             photo_kb_mid[1] = load_png(skin_folder + "/key_black_mid.png");
+            static const char* names[6] = {"key_white", "key_white_down", "key_black", "key_black_down", "key_white_mid", "key_black_mid"};
+            kb_whites = kb_blacks = 1;
+            for (int v = 0; v < 3; v++) {
+                for (int k = 0; k < 6; k++) photo_kb_more[v][k] = load_png(skin_folder + "/" + names[k] + "_" + std::to_string(v + 2) + ".png");
+                if (kb_whites == v + 1 && photo_kb_more[v][0] && photo_kb_more[v][1]) kb_whites = v + 2;
+                if (kb_blacks == v + 1 && photo_kb_more[v][2] && photo_kb_more[v][3]) kb_blacks = v + 2;
+            }
         }
         return photo_kb[0] && photo_kb[1] && photo_kb[2] && photo_kb[3];
     }
@@ -959,9 +971,11 @@ struct PanelArt {
         const bool photo_keys = keys_ready();
         // A key has three pictures: at rest, half way down, down. Between two of them it is the upper
         // one with the lower one faded over it; without the middle picture, between the outer two.
-        auto key_image = [&](int up, float travel, CGRect box) {
-            CGImageRef from = photo_kb[up], to = photo_kb[up + 1];
-            if (CGImageRef mid = photo_kb_mid[up / 2]) {
+        // Neighbouring keys take different pictures where the skin has more than one of a key.
+        auto variant = [](int w, int count) { return count > 1 ? (w * 3 + w / 7) % count : 0; };
+        auto key_image = [&](int up, float travel, CGRect box, int v) {
+            CGImageRef from = v ? photo_kb_more[v - 1][up] : photo_kb[up], to = v ? photo_kb_more[v - 1][up + 1] : photo_kb[up + 1];
+            if (CGImageRef mid = v ? photo_kb_more[v - 1][4 + up / 2] : photo_kb_mid[up / 2]) {
                 if (travel < 0.5f) { to = mid; travel *= 2; } else { from = mid; travel = travel * 2 - 1; }
             }
             if (travel < 1) draw_image_in(c, from, box, 1);
@@ -978,7 +992,7 @@ struct PanelArt {
         };
         for (int w = 0; w < 29; w++) {
             if (photo_keys) {
-                key_image(0, kb_travel[white_note(w)], rect(kx0 + w * ww + 0.8f, ky0, kx0 + (w + 1) * ww - 0.8f, ky1));
+                key_image(0, kb_travel[white_note(w)], rect(kx0 + w * ww + 0.8f, ky0, kx0 + (w + 1) * ww - 0.8f, ky1), variant(w, kb_whites));
                 continue;
             }
             float travel = kb_travel[white_note(w)], x0 = kx0 + w * ww + 1.2f, x1 = kx0 + (w + 1) * ww - 1.2f;
@@ -1000,7 +1014,7 @@ struct PanelArt {
                 // Its shadow on the whites, to the right and below: long while it stands high, short when it is down.
                 CGContextSetRGBFillColor(c, 0, 0, 0, 0.42f - 0.30f * travel);
                 fill_round(c, rect(cx - ww * 0.26f, ky0, cx + ww * (0.40f - 0.09f * travel), y1 + 9 - 8 * travel), 3 * s);
-                key_image(2, travel, rect(cx - ww * 0.3f, ky0, cx + ww * 0.3f, y1));
+                key_image(2, travel, rect(cx - ww * 0.3f, ky0, cx + ww * 0.3f, y1), variant(w, kb_blacks));
                 continue;
             }
             // A drawn sharp from above: its shadow on the whites, its foot, and its top face, narrower

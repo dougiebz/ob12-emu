@@ -22,6 +22,7 @@
 #include <vector>
 #include "ob12_engine.h"
 #include "panel_controls.h"
+#include "panel_about.h"
 #include "panel_skins.h"
 #include "panel_view.h"
 #include "ob12_mac.h"
@@ -86,8 +87,8 @@ std::string skin_file() { return ob12mac::support_folder(true) + "/display_skin.
 int current_skin() {
     int i = skin_index.load();
     if (i < 0) {
-        i = 0;
-        if (FILE* f = fopen(skin_file().c_str(), "r")) { if (fscanf(f, "%d", &i) != 1) i = 0; fclose(f); }
+        i = panel_skin_first;
+        if (FILE* f = fopen(skin_file().c_str(), "r")) { if (fscanf(f, "%d", &i) != 1) i = panel_skin_first; fclose(f); }
         if (i < 0 || i >= panel_skin_count) i = 0;
         skin_index = i;
     }
@@ -1064,12 +1065,36 @@ struct PanelArt {
         CGContextStrokeEllipseInRect(c, CGRectMake(cx - r * 0.44f, cy - r * 0.44f, r * 0.88f, r * 0.88f));
     }
 
+    // The about page, in place of the preferences page: the version, and who made what.
+    bool about_open = false;
+    void draw_about(CGContextRef c) {
+        const float u = width / 1000.f;
+        NSFont* title = bold_font(15 * u, false);
+        NSFont* name = bold_font(8.5f * u, false);
+        NSFont* body = [NSFont fontWithName:@"ArialMT" size:8.5f * u] ?: [NSFont systemFontOfSize:8.5f * u];
+        const uint32_t ink = 0xffe6e7ea, dim = 0xff8d9097, accent = 0xfff6c416;
+        text_from(title, ns_colour(ink), @"About OB-12", 22 * u, 10 * u);
+        text_from(name, ns_colour(dim), [NSString stringWithFormat:@"version %s", panel_version], 150 * u, 16 * u);
+        float y = 44;
+        for (const PanelCredit& credit : panel_credits) {
+            text_from(name, ns_colour(accent), [NSString stringWithUTF8String:credit.who], 22 * u, y * u);
+            text_from(body, ns_colour(ink), [NSString stringWithUTF8String:credit.what], 172 * u, y * u);
+            y += 17;
+        }
+        CGRect back = CGRectMake(868 * u, 176 * u, 110 * u, 30 * u);
+        set_fill(c, accent);
+        fill_round(c, back, 4 * u);
+        text_centred(bold_font(8 * u, true), ns_colour(0xff141518), @"BACK", (868 + 55) * u, (176 + 15) * u);
+        prefs_hits.push_back({back, 10, 0});
+    }
+
     void draw_prefs(CGContextRef c, float backing) {
         prefs_hits.clear();
         const float u = width / 1000.f;
         set_fill(c, 0xff141518);
         CGContextFillRect(c, CGRectMake(0, 0, width, height));
         TextScope scope(c);
+        if (about_open) { draw_about(c); return; }
         NSFont* title = bold_font(15 * u, false);
         NSFont* head = bold_font(8.5f * u, false);
         NSFont* label = bold_font(8 * u, true);
@@ -1086,6 +1111,7 @@ struct PanelArt {
             stroke_round(c, box(x - 2, y - 2, w + 4, h + 4), 5 * u);
         };
         text(title, @"OB-12  Preferences", 22, 10, 400, 22, ink);
+        text(head, [NSString stringWithFormat:@"version %s", panel_version], 190, 16, 300, 12, dim);
 
         // The panel: its colours, and the photo skin when its images are there.
         text(head, @"PANEL", 22, 38, 200, 12, dim);
@@ -1187,6 +1213,21 @@ struct PanelArt {
             prefs_hits.push_back({box(x, 145, 56, 22), 5, i});
         }
 
+        // The rest of the menu: files into and out of the unit's MIDI, its memory, and the about page.
+        {
+            size_t sent = engine.sysex_sent();
+            struct Act { NSString* text; int kind; float x, w; };
+            const Act acts[] = {{@"LOAD .SYX / .MID INTO MIDI IN...", 6, 22, 190}, {[NSString stringWithFormat:@"SAVE MIDI OUT SYSEX (%zu BYTES)...", sent], 7, 220, 200},
+                                {@"RESET MEMORY TO FACTORY...", 8, 428, 180}, {@"ABOUT", 9, rx, 100}};
+            for (const Act& a : acts) {
+                bool off = a.kind == 7 && !sent;
+                set_fill(c, 0xff2f3136);
+                fill_round(c, box(a.x, 214, a.w, 22), 3 * u);
+                text(label, a.text, a.x, 214, a.w, 22, off ? dim : ink);
+                if (!off) prefs_hits.push_back({box(a.x, 214, a.w, 22), a.kind, 0});
+            }
+        }
+
         // Back to the panel.
         set_fill(c, accent);
         fill_round(c, box(rx + rw - 110, 176, 110, 30), 4 * u);
@@ -1195,18 +1236,25 @@ struct PanelArt {
         text(label, @"Choices apply at once and are kept for every project.", rx, 182, rw - 120, 18, dim);
     }
 
-    // A click on the page. The size is the view's to change: its percentage is returned (0: none).
+    // A click on the page. What is the view's to do is returned: a size as its percentage, a file or
+    // memory action as minus its kind (-6 load, -7 save, -8 reset); 0: nothing more.
     int prefs_click(float x, float y) {
+        int kind = -1, value = 0;
         for (const PrefsHit& h : prefs_hits) {
             if (!CGRectContainsPoint(h.box, CGPointMake(x, y))) continue;
-            if (h.kind == 0) write_colours(h.value);
-            else if (h.kind == 1) write_skin(h.value);
-            else if (h.kind == 2) write_gain(h.value);
-            else if (h.kind == 3) return h.value;
-            else if (h.kind == 5) { if (bottom_active()) bottom_up(); write_bottom(h.value != 0); }  // the clock gives the view its new height
-            else prefs_open = false;
+            kind = h.kind;
+            value = h.value;
             break;
         }
+        if (kind == 0) write_colours(value);
+        else if (kind == 1) write_skin(value);
+        else if (kind == 2) write_gain(value);
+        else if (kind == 3) return value;
+        else if (kind == 4) prefs_open = about_open = false;
+        else if (kind == 5) { if (bottom_active()) bottom_up(); write_bottom(value != 0); }  // the clock gives the view its new height
+        else if (kind >= 6 && kind <= 8) return -kind;
+        else if (kind == 9) about_open = true;
+        else if (kind == 10) about_open = false;
         return 0;
     }
 
@@ -1905,7 +1953,7 @@ struct Canvas {
     art->photo_state = photo_on();
     art->bottom_shown = bottom_on();
     art->build_paths();
-    if (getenv("OB12_PANEL_PREFS")) art->prefs_open = true;  // study: a picture of the preferences page
+    if (const char* page = getenv("OB12_PANEL_PREFS")) { art->prefs_open = true; art->about_open = atoi(page) == 2; }  // study: a picture of the preferences page (2: the about page)
     if (const char* n = getenv("OB12_PANEL_SHOT_NOTE")) { art->kb_note = atoi(n) & 127; art->kb_travel[art->kb_note] = 1; art->kb_frozen = true; }  // study: this note shown as held
     int w = load_width();
     int h = (int)lroundf(w / art->aspect());
@@ -2333,7 +2381,10 @@ struct Canvas {
     _dirty = YES;
     if (_art->prefs_open) {
         int percent = _art->prefs_click((float)p.x, (float)p.y);
-        if (percent) [self pickPercent:percent];
+        if (percent > 0) [self pickPercent:percent];
+        else if (percent == -6) [self loadSysex:nil];
+        else if (percent == -7) [self saveDump:nil];
+        else if (percent == -8) [self resetMemory:nil];
         return;
     }
     if (CGRectContainsPoint(_art->gear_box(), p)) { _art->prefs_open = true; return; }

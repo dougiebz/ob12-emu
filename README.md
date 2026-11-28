@@ -1,5 +1,35 @@
 # ob12-emu
 
+## This fork
+
+Work on top of Tuth's emulator. This branch has all of it; the fixes and the display colors are offered upstream
+as pull requests 4, 5 and 6.
+
+- **Formats:** CLAP on Windows and macOS, VST3 on macOS, beside the author's Windows VST3 and olivierfloury-eng's
+  macOS Audio Unit.
+- **Display and lamps:** Original, four OLED colors (green, amber, red, white) and LCD green.
+- **Panel colors:** Original, Modern dark, Light, Honeybee, Redline.
+- **Photo panel:** surface, knobs, slider caps and keys drawn from images in an optional `skin` folder beside the `rom`
+  folder. The images are not in this repository.
+- **Keyboard section:** pitch and modulation wheels, the ribbon keys and 49 keys under the panel, switched on the
+  preferences page.
+- **Preferences page:** panel, display, output gain, size, keyboard section, the sysex and memory actions, and the
+  credits. Opened from the gear or the right-click menu.
+- **Fixes:** bounds checks in the panel art loader and the MIDI file sysex reader; the machine keeps running when the
+  host stops asking for audio; the data dial is dragged up and down.
+
+![Photo panel, LCD green, keyboard section](docs/fork/photo_lcd_green.jpg)
+![Preferences page](docs/fork/preferences.jpg)
+![Modern dark, OLED white](docs/fork/modern_dark_oled_white.jpg)
+![Honeybee, OLED amber](docs/fork/honeybee_oled_amber.jpg)
+![Redline, OLED red](docs/fork/redline_oled_red.jpg)
+![Light](docs/fork/light.jpg)
+
+No firmware is in this repository, as upstream: bring your own. The builds are the author's steps below, plus
+`tools/build_clap.bat`, `mac/build_vst3.sh` and `mac/build_clap.sh`.
+
+## The emulator
+
 A hardware-level emulator of the **Oberheim OB-12** (Viscount, 2000), a virtual analog synthesizer.
 Its two Fujitsu MB90611A (F2MC-16LX) CPUs run the original Master and Slave firmware, and its
 five TI TMS57070 DSPs run the original DSP programs. The synth engine is not re-implemented:

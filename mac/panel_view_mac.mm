@@ -99,13 +99,15 @@ void write_skin(int i) {
 }
 
 // The panel's own colours, chosen and kept the same way.
+std::atomic<bool> photo_available{false};  // the photo skin's images are there (set when a panel is made)
 std::atomic<int> colours_index{-1};
 std::string colours_file() { return ob12mac::support_folder(true) + "/panel_colours.txt"; }
 int current_colours() {
     int i = colours_index.load();
     if (i < 0) {
-        i = 0;
-        if (FILE* f = fopen(colours_file().c_str(), "r")) { if (fscanf(f, "%d", &i) != 1) i = 0; fclose(f); }
+        const int first = photo_available ? panel_colour_count : 0;  // never chosen: the photo skin, where its images are
+        i = first;
+        if (FILE* f = fopen(colours_file().c_str(), "r")) { if (fscanf(f, "%d", &i) != 1) i = first; fclose(f); }
         if (i < 0 || i > panel_colour_count) i = 0;  // panel_colour_count itself: the photo skin
         colours_index = i;
     }
@@ -121,10 +123,9 @@ void write_colours(int i) {
 // and with those key_white_mid.png, key_black_mid.png).
 // The panel offers it only when they are there; it keeps the unit's own colours for the print,
 // which stays the vector art.
-std::atomic<bool> photo_available{false};
 bool photo_on() { return photo_available && current_colours() == panel_colour_count; }
 // The keyboard section: the part of the unit below the panel, with the two wheels, the ribbon and
-// the 49 keys. Off as the panel was; a user setting (keyboard_section.txt). bottom_h is its height in
+// the 49 keys. Shown unless the user turns it off (keyboard_section.txt). bottom_h is its height in
 // frame units, under the panel's 687.
 constexpr float bottom_h = 440;
 std::atomic<int> bottom_index{-1};
@@ -132,8 +133,8 @@ std::string bottom_file() { return ob12mac::support_folder(true) + "/keyboard_se
 bool bottom_on() {
     int i = bottom_index.load();
     if (i < 0) {
-        i = 0;
-        if (FILE* f = fopen(bottom_file().c_str(), "r")) { if (fscanf(f, "%d", &i) != 1) i = 0; fclose(f); }
+        i = 1;  // never chosen: shown
+        if (FILE* f = fopen(bottom_file().c_str(), "r")) { if (fscanf(f, "%d", &i) != 1) i = 1; fclose(f); }
         i = i ? 1 : 0;
         bottom_index = i;
     }
@@ -291,6 +292,7 @@ struct PanelArt {
     CGImageRef photo_kb[4] = {};  // optional: white and black keys, at rest and pressed
     CGImageRef photo_kb_mid[2] = {};  // optional with them: white and black keys half way down
     bool photo_loaded = false;
+    bool kb_loaded = false;  // the key pictures were looked for
     bool photo_shown = false;  // the art layer was made for the photo skin
     bool photo_state = false, bottom_shown = false;  // the settings the view was last laid out for
 
@@ -686,6 +688,15 @@ struct PanelArt {
             photo_cap = load_png(skin_folder + "/slider_cap.png");
             photo_key = load_png(skin_folder + "/key.png");
             photo_wheel = load_png(skin_folder + "/data_wheel.png");
+        }
+        return photo_surface && photo_knob && photo_cap && photo_key && photo_wheel;
+    }
+
+    // The photographed keys go with every panel but the unit's own colours, whose keys are drawn.
+    bool keys_ready() {
+        if (!photo_available || current_colours() == 0) return false;
+        if (!kb_loaded) {
+            kb_loaded = true;
             photo_kb[0] = load_png(skin_folder + "/key_white.png");
             photo_kb[1] = load_png(skin_folder + "/key_white_down.png");
             photo_kb[2] = load_png(skin_folder + "/key_black.png");
@@ -693,7 +704,7 @@ struct PanelArt {
             photo_kb_mid[0] = load_png(skin_folder + "/key_white_mid.png");
             photo_kb_mid[1] = load_png(skin_folder + "/key_black_mid.png");
         }
-        return photo_surface && photo_knob && photo_cap && photo_key && photo_wheel;
+        return photo_kb[0] && photo_kb[1] && photo_kb[2] && photo_kb[3];
     }
 
     // The surface, tiled over an area. A tile covers 1400 frame units, so its grain keeps its size
@@ -945,7 +956,7 @@ struct PanelArt {
             if (sharp_after(w)) CGContextFillRect(c, rect(kx0 + (w + 1) * ww - ww * 0.3f, by0 + 3, kx0 + (w + 1) * ww + ww * 0.3f, by1));
         set_fill(c, 0xff0b0b0d);
         CGContextFillRect(c, rect(kx0 - 6, by1, kx1 + 6, ky1));
-        const bool photo_keys = photo_shown && photo_kb[0] && photo_kb[1] && photo_kb[2] && photo_kb[3];
+        const bool photo_keys = keys_ready();
         // A key has three pictures: at rest, half way down, down. Between two of them it is the upper
         // one with the lower one faded over it; without the middle picture, between the outer two.
         auto key_image = [&](int up, float travel, CGRect box) {

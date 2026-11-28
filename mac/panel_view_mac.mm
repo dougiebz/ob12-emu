@@ -302,6 +302,7 @@ struct PanelArt {
     int kb_whites = 1, kb_blacks = 1;  // how many pictures of a white key and of a black key there are
     bool photo_shown = false;  // the art layer was made for the photo skin
     bool photo_state = false, bottom_shown = false;  // the settings the view was last laid out for
+    bool prefs_shown = false;  // and whether the preferences page was open
 
     // Asked by the clock, so that only what changed is redrawn.
     bool poll_lcd() {
@@ -658,7 +659,10 @@ struct PanelArt {
     float art_scale() const { return std::min(width / (art_w * (1 + col_w() / panel_frame_w)), height / (art_h * tall())); }
     float sx() const { return art_scale() * art_w / panel_frame_w; }
     float left() const { return roundf(col_w() * sx()); }
-    float aspect() const { return art_w * (1 + col_w() / panel_frame_w) / (art_h * tall()); }
+    float aspect() const {
+        if (prefs_open) return art_w / (art_h * (1 + bottom_h / panel_frame_h));  // the preferences page: the shape with the keyboard section
+        return art_w * (1 + col_w() / panel_frame_w) / (art_h * tall());
+    }
 
     // What changed in the user's choices since the view was laid out: 1 the panel's colours or the
     // photo skin, 2 the keyboard section (the view then changes its height). Asked by the clock.
@@ -666,6 +670,9 @@ struct PanelArt {
         int changed = 0;
         if (colours_shown != current_colours() || photo_state != photo_on()) { photo_state = photo_on(); recolour(); changed |= 1; }
         if (bottom_shown != bottom_on()) { bottom_shown = bottom_on(); changed |= 2; }
+        // The preferences page has the keyboard section's shape whether that is shown or not, so its
+        // lower part always has room for the credits: opening or closing it changes the view's height.
+        if (prefs_shown != prefs_open) { prefs_shown = prefs_open; changed |= 2; }
         if (changed) { art_backing = 0; forget_zoom_layer(); }
         return changed;
     }
@@ -1068,33 +1075,23 @@ struct PanelArt {
         CGContextStrokeEllipseInRect(c, CGRectMake(cx - r * 0.44f, cy - r * 0.44f, r * 0.88f, r * 0.88f));
     }
 
-    // The about page, in place of the preferences page: the version, and who made what.
-    bool about_open = false;
-    void draw_about(CGContextRef c) {
+    // Who made what, under the preferences: each credit with a link that a click opens in the browser.
+    void draw_credits(CGContextRef c, float top) {
         const float u = width / 1000.f;
-        NSFont* title = bold_font(15 * u, false);
         NSFont* name = bold_font(8.5f * u, false);
         NSFont* body = [NSFont fontWithName:@"ArialMT" size:8.5f * u] ?: [NSFont systemFontOfSize:8.5f * u];
-        const uint32_t ink = 0xffe6e7ea, dim = 0xff8d9097, accent = 0xfff6c416;
-        text_from(title, ns_colour(ink), @"About OB-12", 22 * u, 10 * u);
-        text_from(name, ns_colour(dim), [NSString stringWithFormat:@"version %s", panel_version], 150 * u, 16 * u);
-        float y = 44;
+        float y = top;
         int index = 0;
         for (const PanelCredit& credit : panel_credits) {
-            text_from(name, ns_colour(accent), [NSString stringWithUTF8String:credit.who], 22 * u, y * u);
-            if (credit.link[0]) {  // a link, opened in the browser by a click
+            text_from(name, ns_colour(0xfff6c416), [NSString stringWithUTF8String:credit.who], 22 * u, y * u);
+            if (credit.link[0]) {
                 text_from(body, ns_colour(0xff7db4ff), [NSString stringWithUTF8String:credit.link], 172 * u, y * u);
                 prefs_hits.push_back({CGRectMake(172 * u, (y - 2) * u, 205 * u, 15 * u), 11, index});
             }
-            text_from(body, ns_colour(ink), [NSString stringWithUTF8String:credit.what], 382 * u, y * u);
+            text_from(body, ns_colour(0xffe6e7ea), [NSString stringWithUTF8String:credit.what], 382 * u, y * u);
             y += 17;
             index++;
         }
-        CGRect back = CGRectMake(868 * u, 176 * u, 110 * u, 30 * u);
-        set_fill(c, accent);
-        fill_round(c, back, 4 * u);
-        text_centred(bold_font(8 * u, true), ns_colour(0xff141518), @"BACK", (868 + 55) * u, (176 + 15) * u);
-        prefs_hits.push_back({back, 10, 0});
     }
 
     void draw_prefs(CGContextRef c, float backing) {
@@ -1103,7 +1100,6 @@ struct PanelArt {
         set_fill(c, 0xff141518);
         CGContextFillRect(c, CGRectMake(0, 0, width, height));
         TextScope scope(c);
-        if (about_open) { draw_about(c); return; }
         NSFont* title = bold_font(15 * u, false);
         NSFont* head = bold_font(8.5f * u, false);
         NSFont* label = bold_font(8 * u, true);
@@ -1227,7 +1223,7 @@ struct PanelArt {
             size_t sent = engine.sysex_sent();
             struct Act { NSString* text; int kind; float x, w; };
             const Act acts[] = {{@"LOAD .SYX / .MID INTO MIDI IN...", 6, 22, 190}, {[NSString stringWithFormat:@"SAVE MIDI OUT SYSEX (%zu BYTES)...", sent], 7, 220, 200},
-                                {@"RESET MEMORY TO FACTORY...", 8, 428, 180}, {@"ABOUT", 9, rx, 100}};
+                                {@"RESET MEMORY TO FACTORY...", 8, 428, 180}};
             for (const Act& a : acts) {
                 bool off = a.kind == 7 && !sent;
                 set_fill(c, 0xff2f3136);
@@ -1237,12 +1233,17 @@ struct PanelArt {
             }
         }
 
-        // Back to the panel.
+        // Back to the panel: at the bottom right of the upper part, as high as every other button.
         set_fill(c, accent);
-        fill_round(c, box(rx + rw - 110, 176, 110, 30), 4 * u);
-        text(label, @"DONE", rx + rw - 110, 176, 110, 30, 0xff141518);
-        prefs_hits.push_back({box(rx + rw - 110, 176, 110, 30), 4, 0});
-        text(label, @"Choices apply at once and are kept for every project.", rx, 182, rw - 120, 18, dim);
+        fill_round(c, box(rx + rw - 110, 214, 110, 22), 3 * u);
+        text(label, @"DONE", rx + rw - 110, 214, 110, 22, 0xff141518);
+        prefs_hits.push_back({box(rx + rw - 110, 214, 110, 22), 4, 0});
+
+        // Under a rule, who made what.
+        set_fill(c, 0xff2f3136);
+        CGContextFillRect(c, box(22, 248, 956, 0.8f));
+        text(head, @"ABOUT", 22, 258, 200, 12, dim);
+        draw_credits(c, 276);
     }
 
     // A click on the page. What is the view's to do is returned: a size as its percentage, a file or
@@ -1259,11 +1260,9 @@ struct PanelArt {
         else if (kind == 1) write_skin(value);
         else if (kind == 2) write_gain(value);
         else if (kind == 3) return value;
-        else if (kind == 4) prefs_open = about_open = false;
+        else if (kind == 4) prefs_open = false;
         else if (kind == 5) { if (bottom_active()) bottom_up(); write_bottom(value != 0); }  // the clock gives the view its new height
         else if (kind >= 6 && kind <= 8) return -kind;
-        else if (kind == 9) about_open = true;
-        else if (kind == 10) about_open = false;
         else if (kind == 11 && value >= 0 && value < (int)(sizeof panel_credits / sizeof panel_credits[0])) {
             NSURL* url = [NSURL URLWithString:[NSString stringWithFormat:@"https://%s", panel_credits[value].link]];
             if (url) [[NSWorkspace sharedWorkspace] openURL:url];
@@ -1988,7 +1987,7 @@ struct Canvas {
     art->photo_state = photo_on();
     art->bottom_shown = bottom_on();
     art->build_paths();
-    if (const char* page = getenv("OB12_PANEL_PREFS")) { art->prefs_open = true; art->about_open = atoi(page) == 2; }  // study: a picture of the preferences page (2: the about page)
+    if (const char* page = getenv("OB12_PANEL_PREFS")) art->prefs_open = true;  // study: a picture of the preferences page
     if (const char* n = getenv("OB12_PANEL_SHOT_NOTE")) { art->kb_note = atoi(n) & 127; art->kb_travel[art->kb_note] = 1; art->kb_frozen = true; }  // study: this note shown as held
     int w = load_width();
     int h = (int)lroundf(w / art->aspect());

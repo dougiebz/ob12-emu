@@ -117,7 +117,8 @@ void write_colours(int i) {
 }
 // The photo skin: images in a folder named skin beside the rom folder, or in the user's
 // ~/Library/Application Support/OB12 (surface.png, knob.png, slider_cap.png, key.png,
-// data_wheel.png; optional key_white.png, key_white_down.png, key_black.png, key_black_down.png).
+// data_wheel.png; optional key_white.png, key_white_down.png, key_black.png, key_black_down.png,
+// and with those key_white_mid.png, key_black_mid.png).
 // The panel offers it only when they are there; it keeps the unit's own colours for the print,
 // which stays the vector art.
 std::atomic<bool> photo_available{false};
@@ -288,6 +289,7 @@ struct PanelArt {
     std::string skin_folder;
     CGImageRef photo_surface = nullptr, photo_knob = nullptr, photo_cap = nullptr, photo_key = nullptr, photo_wheel = nullptr;
     CGImageRef photo_kb[4] = {};  // optional: white and black keys, at rest and pressed
+    CGImageRef photo_kb_mid[2] = {};  // optional with them: white and black keys half way down
     bool photo_loaded = false;
     bool photo_shown = false;  // the art layer was made for the photo skin
     bool photo_state = false, bottom_shown = false;  // the settings the view was last laid out for
@@ -333,7 +335,7 @@ struct PanelArt {
         if (lcd_image) CGImageRelease(lcd_image);
         if (art_layer) CGLayerRelease(art_layer);
         forget_zoom_layer();
-        for (CGImageRef image : {photo_surface, photo_knob, photo_cap, photo_key, photo_wheel, photo_kb[0], photo_kb[1], photo_kb[2], photo_kb[3]})
+        for (CGImageRef image : {photo_surface, photo_knob, photo_cap, photo_key, photo_wheel, photo_kb[0], photo_kb[1], photo_kb[2], photo_kb[3], photo_kb_mid[0], photo_kb_mid[1]})
             if (image) CGImageRelease(image);
     }
 
@@ -688,6 +690,8 @@ struct PanelArt {
             photo_kb[1] = load_png(skin_folder + "/key_white_down.png");
             photo_kb[2] = load_png(skin_folder + "/key_black.png");
             photo_kb[3] = load_png(skin_folder + "/key_black_down.png");
+            photo_kb_mid[0] = load_png(skin_folder + "/key_white_mid.png");
+            photo_kb_mid[1] = load_png(skin_folder + "/key_black_mid.png");
         }
         return photo_surface && photo_knob && photo_cap && photo_key && photo_wheel;
     }
@@ -921,37 +925,47 @@ struct PanelArt {
         CGContextSetRGBFillColor(c, 0, 0, 0, 0.16f);
         for (int i = 0; i < 5; i++) CGContextFillRect(c, rect(kx0 - 2, ky1 - 1, kx1 + 4, ky1 + 5 + i * 4.5f));
         const bool photo_keys = photo_shown && photo_kb[0] && photo_kb[1] && photo_kb[2] && photo_kb[3];
-        // Between its two pictures a key is the one at rest with the pressed one faded over it.
+        // A key has three pictures: at rest, half way down, down. Between two of them it is the upper
+        // one with the lower one faded over it; without the middle picture, between the outer two.
         auto key_image = [&](int up, float travel, CGRect box) {
-            if (travel < 1) draw_image_in(c, photo_kb[up], box, 1);
-            if (travel > 0) draw_image_in(c, photo_kb[up + 1], box, travel);
+            CGImageRef from = photo_kb[up], to = photo_kb[up + 1];
+            if (CGImageRef mid = photo_kb_mid[up / 2]) {
+                if (travel < 0.5f) { to = mid; travel *= 2; } else { from = mid; travel = travel * 2 - 1; }
+            }
+            if (travel < 1) draw_image_in(c, from, box, 1);
+            if (travel > 0) draw_image_in(c, to, box, travel);
+        };
+        // A drawn key is flat and square, as the unit's are from above, and darkens as it goes down.
+        auto shade = [](uint32_t rest, uint32_t down, float travel) {
+            uint32_t out = 0xff000000;
+            for (int shift = 0; shift < 24; shift += 8) {
+                float a = (float)((rest >> shift) & 255), b = (float)((down >> shift) & 255);
+                out |= (uint32_t)lroundf(a + (b - a) * travel) << shift;
+            }
+            return out;
         };
         for (int w = 0; w < 29; w++) {
-            bool held = kb_note == white_note(w);
             if (photo_keys) {
                 key_image(0, kb_travel[white_note(w)], rect(kx0 + w * ww + 0.8f, ky0, kx0 + (w + 1) * ww - 0.8f, ky1));
                 continue;
             }
-            set_fill(c, held ? 0xffc9c6bc : 0xfff3f1e9);
-            fill_round(c, rect(kx0 + w * ww + 1.5f, ky0, kx0 + (w + 1) * ww - 1.5f, ky1), 4 * s);
-            CGContextSetRGBFillColor(c, 0, 0, 0, 0.10f);
-            CGContextFillRect(c, rect(kx0 + w * ww + 1.5f, ky1 - 22, kx0 + (w + 1) * ww - 1.5f, ky1 - 6));
+            set_fill(c, shade(0xfff3f1e9, 0xffc4c1b7, kb_travel[white_note(w)]));
+            CGContextFillRect(c, rect(kx0 + w * ww + 1.2f, ky0, kx0 + (w + 1) * ww - 1.2f, ky1));
         }
         for (int w = 0; w < 28; w++) {
             if (!sharp_after(w)) continue;
             float cx = kx0 + (w + 1) * ww, y1 = ky0 + (ky1 - ky0) * 0.62f;
-            bool held = kb_note == white_note(w) + 1;
+            float travel = kb_travel[white_note(w) + 1];
             if (photo_keys) {
-                float travel = kb_travel[white_note(w) + 1];
                 CGContextSetRGBFillColor(c, 0, 0, 0, 0.38f - 0.20f * travel);  // its shadow on the whites, to the right and below
                 fill_round(c, rect(cx - ww * 0.26f, ky0, cx + ww * 0.36f, y1 + 6), 3 * s);
                 key_image(2, travel, rect(cx - ww * 0.3f, ky0 - 4, cx + ww * 0.3f, y1));
                 continue;
             }
-            set_fill(c, 0xff0d0d0f);
-            fill_round(c, rect(cx - ww * 0.3f, ky0 - 4, cx + ww * 0.3f, y1), 3 * s);
-            set_fill(c, held ? 0xff4a4b52 : 0xff2a2b30);
-            fill_round(c, rect(cx - ww * 0.22f, ky0 - 4, cx + ww * 0.22f, y1 - (held ? 6 : 14)), 3 * s);
+            CGContextSetRGBFillColor(c, 0, 0, 0, 0.30f - 0.16f * travel);  // its shadow on the whites
+            CGContextFillRect(c, rect(cx - ww * 0.27f, ky0, cx + ww * 0.35f, y1 + 5));
+            set_fill(c, shade(0xff26272b, 0xff111113, travel));
+            CGContextFillRect(c, rect(cx - ww * 0.3f, ky0 - 4, cx + ww * 0.3f, y1));
         }
         // The keys run in under the panel's edge, which shades their far ends.
         CGContextSetRGBFillColor(c, 0, 0, 0, 0.13f);

@@ -1078,7 +1078,7 @@ struct PanelView::Impl {
     float pitch_pos = 0;      // -1 to 1, springs back
     float mod_pos = 0;        // 0 to 1, stays
     static constexpr float panel_h = 687;  // panel_frame_h, as a constant expression
-    static constexpr float kx0 = 578, kx1 = 2546, ky0 = panel_h + 8, ky1 = panel_h + 440;  // the keys end at the case's front edge
+    static constexpr float kx0 = 578, kx1 = 2546, ky0 = panel_h + 14, ky1 = panel_h + 440;  // the keys end at the case's front edge
     static constexpr float wy0 = panel_h + 32, wy1 = panel_h + 198;
     static constexpr float pitch_x = 112, mod_x = 202, wheel_w = 64;
 
@@ -1177,8 +1177,30 @@ struct PanelView::Impl {
         release(label); release(dw);
         // The keys on their bed: whites, then the sharps over them.
         const float ww = (kx1 - kx0) / 29;
+        // Above the keys the case falls away to them in a narrow bevel, as wide as the margin between
+        // the frames' bottom line and the bevel itself; the far ends of the keys show in it, the whites
+        // light and the sharps dark. Left of the keys the same bevel runs down the side of their well.
+        const float by0 = panel_h, by1 = ky0 - 1, bx0 = kx0 - 6 - (by1 - by0);
+        auto bevel = [&](const D2D1_RECT_F& r) {
+            if (photo_shown) { aim_surface(s, 0); target->FillRectangle(r, photo_brush); }
+            else { brush->SetColor(color(panel_now().panel)); target->FillRectangle(r, brush); }
+            brush->SetColor(D2D1::ColorF(0, 0, 0, 0.30f));
+            target->FillRectangle(r, brush);
+        };
+        bevel(rect(bx0, by0, kx1 + 6, by1));
+        bevel(rect(bx0, by1, kx0 - 6, panel_h + bottom_h));
+        brush->SetColor(D2D1::ColorF(1, 1, 1, 0.16f));  // its upper edge catches the light
+        target->FillRectangle(rect(bx0, by0, kx1 + 6, by0 + 1.2f), brush);
+        target->FillRectangle(rect(bx0, by0, bx0 + 1.2f, panel_h + bottom_h), brush);
+        brush->SetColor(D2D1::ColorF(1, 1, 1, 0.10f));
+        for (int w = 0; w < 29; w++)
+            for (int i = 0; i < 2; i++)
+                target->FillRectangle(rect(kx0 + w * ww + 3 + i * 4, by0 + 3 + i * 2, kx0 + (w + 1) * ww - 3 - i * 4, by1), brush);
+        brush->SetColor(D2D1::ColorF(0, 0, 0, 0.34f));
+        for (int w = 0; w < 28; w++)
+            if (sharp_after(w)) target->FillRectangle(rect(kx0 + (w + 1) * ww - ww * 0.3f, by0 + 3, kx0 + (w + 1) * ww + ww * 0.3f, by1), brush);
         brush->SetColor(color(0xff0b0b0d));
-        target->FillRectangle(rect(kx0 - 6, ky0 - 8, kx1 + 6, ky1), brush);
+        target->FillRectangle(rect(kx0 - 6, by1, kx1 + 6, ky1), brush);
         const bool photo_keys = photo_shown && photo_kb[0] && photo_kb[1] && photo_kb[2] && photo_kb[3];
         // A key goes down and comes up in about an eighth of a second, through its half way picture.
         ULONGLONG now = GetTickCount64();
@@ -1230,7 +1252,7 @@ struct PanelView::Impl {
                 // Its shadow on the whites, to the right and below: long while it stands high, short when it is down.
                 brush->SetColor(D2D1::ColorF(0, 0, 0, 0.42f - 0.30f * travel));
                 target->FillRoundedRectangle(D2D1::RoundedRect(rect(cx - ww * 0.26f, ky0, cx + ww * (0.40f - 0.09f * travel), y1 + 9 - 8 * travel), 3 * s, 3 * s), brush);
-                key_image(2, travel, rect(cx - ww * 0.3f, ky0 - 4, cx + ww * 0.3f, y1));
+                key_image(2, travel, rect(cx - ww * 0.3f, ky0, cx + ww * 0.3f, y1));
                 continue;
             }
             // A drawn sharp from above: its shadow on the whites, its foot, and its top face, narrower
@@ -1239,14 +1261,14 @@ struct PanelView::Impl {
             brush->SetColor(D2D1::ColorF(0, 0, 0, 0.40f - 0.30f * travel));
             target->FillRectangle(rect(cx - ww * 0.26f, ky0, cx + ww * (0.40f - 0.09f * travel), y1 + 9 - 8 * travel), brush);
             brush->SetColor(color(shade(0xff4a4b53, 0xff1d1e21, travel)));  // the sides and the front catch the light
-            target->FillRectangle(rect(cx - ww * 0.3f, ky0 - 4, cx + ww * 0.3f, y1), brush);
+            target->FillRectangle(rect(cx - ww * 0.3f, ky0, cx + ww * 0.3f, y1), brush);
             brush->SetColor(color(shade(0xff1d1e22, 0xff0d0d0f, travel)));
-            target->FillRectangle(rect(cx - ww * 0.3f + 3, ky0 - 4, cx + ww * 0.3f - 3, y1 - 18 + 12 * travel), brush);
+            target->FillRectangle(rect(cx - ww * 0.3f + 3, ky0, cx + ww * 0.3f - 3, y1 - 18 + 12 * travel), brush);
         }
-        // The keys run in under the panel's edge, which shades their far ends.
+        // The bevel stands over the keys' far ends and shades them.
         for (int i = 0; i < 5; i++) {
-            brush->SetColor(D2D1::ColorF(0, 0, 0, 0.13f));
-            target->FillRectangle(rect(kx0 - 6, ky0 - 8, kx1 + 6, ky0 + 4 + i * 5.f), brush);
+            brush->SetColor(D2D1::ColorF(0, 0, 0, 0.10f));
+            target->FillRectangle(rect(kx0 - 6, ky0 - 1, kx1 + 6, ky0 + 3 + i * 4.f), brush);
         }
     }
 

@@ -191,6 +191,10 @@ struct PanelView::Impl {
     ID2D1Bitmap* photo_kb[4] = {};  // optional: white and black keys, at rest and pressed
     ID2D1Bitmap* photo_kb_mid[2] = {};  // optional with them: white and black keys half way down
     bool kb_tried = false;  // the key pictures were looked for with this render target
+    // More pictures of a key, so that neighbours differ: key_white_2.png, key_white_down_2.png ... up to
+    // _4, in the order at rest, down, (black) at rest, down, (white) half way, (black) half way.
+    ID2D1Bitmap* photo_kb_more[3][6] = {};
+    int kb_whites = 1, kb_blacks = 1;  // how many pictures of a white key and of a black key there are
     bool photo_shown = false;  // the art layer was made for the photo skin
     ID2D1Bitmap* lcd = nullptr;
     ID2D1SolidColorBrush* brush = nullptr;
@@ -623,6 +627,13 @@ struct PanelView::Impl {
             photo_kb[3] = load_image(L"key_black_down.png");
             photo_kb_mid[0] = load_image(L"key_white_mid.png");
             photo_kb_mid[1] = load_image(L"key_black_mid.png");
+            static const wchar_t* names[6] = {L"key_white", L"key_white_down", L"key_black", L"key_black_down", L"key_white_mid", L"key_black_mid"};
+            kb_whites = kb_blacks = 1;
+            for (int v = 0; v < 3; v++) {
+                for (int k = 0; k < 6; k++) photo_kb_more[v][k] = load_image((std::wstring(names[k]) + L"_" + std::to_wstring(v + 2) + L".png").c_str());
+                if (kb_whites == v + 1 && photo_kb_more[v][0] && photo_kb_more[v][1]) kb_whites = v + 2;
+                if (kb_blacks == v + 1 && photo_kb_more[v][2] && photo_kb_more[v][3]) kb_blacks = v + 2;
+            }
         }
         return photo_kb[0] && photo_kb[1] && photo_kb[2] && photo_kb[3];
     }
@@ -851,6 +862,7 @@ struct PanelView::Impl {
         live_layers.clear();
         for (auto& b : photo_kb) release(b);
         for (auto& b : photo_kb_mid) release(b);
+        for (auto& row : photo_kb_more) for (auto& b : row) release(b);
         kb_tried = false;
         release(photo_brush); release(photo_surface); release(photo_knob); release(photo_cap); release(photo_key); release(photo_wheel);
         release(art); release(lcd); release(brush); release(target);
@@ -1208,10 +1220,12 @@ struct PanelView::Impl {
             kb_travel[n] = std::max(0.f, std::min(1.f, kb_travel[n] + (kb_note == n ? step : -step)));
         // A key has three pictures: at rest, half way down, down. Between two of them it is the upper
         // one with the lower one faded over it; without the middle picture, between the outer two.
-        auto key_image = [&](int up, float travel, const D2D1_RECT_F& box) {
-            ID2D1Bitmap* from = photo_kb[up];
-            ID2D1Bitmap* to = photo_kb[up + 1];
-            if (ID2D1Bitmap* mid = photo_kb_mid[up / 2]) {
+        // Neighbouring keys take different pictures where the skin has more than one of a key.
+        auto variant = [](int w, int count) { return count > 1 ? (w * 3 + w / 7) % count : 0; };
+        auto key_image = [&](int up, float travel, const D2D1_RECT_F& box, int v) {
+            ID2D1Bitmap* from = v ? photo_kb_more[v - 1][up] : photo_kb[up];
+            ID2D1Bitmap* to = v ? photo_kb_more[v - 1][up + 1] : photo_kb[up + 1];
+            if (ID2D1Bitmap* mid = v ? photo_kb_more[v - 1][4 + up / 2] : photo_kb_mid[up / 2]) {
                 if (travel < 0.5f) { to = mid; travel *= 2; } else { from = mid; travel = travel * 2 - 1; }
             }
             if (travel < 1) target->DrawBitmap(from, box, 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
@@ -1228,7 +1242,7 @@ struct PanelView::Impl {
         };
         for (int w = 0; w < 29; w++) {
             if (photo_keys) {
-                key_image(0, kb_travel[white_note(w)], rect(kx0 + w * ww + 0.8f, ky0, kx0 + (w + 1) * ww - 0.8f, ky1));
+                key_image(0, kb_travel[white_note(w)], rect(kx0 + w * ww + 0.8f, ky0, kx0 + (w + 1) * ww - 0.8f, ky1), variant(w, kb_whites));
                 continue;
             }
             float travel = kb_travel[white_note(w)], x0 = kx0 + w * ww + 1.2f, x1 = kx0 + (w + 1) * ww - 1.2f;
@@ -1250,7 +1264,7 @@ struct PanelView::Impl {
                 // Its shadow on the whites, to the right and below: long while it stands high, short when it is down.
                 brush->SetColor(D2D1::ColorF(0, 0, 0, 0.42f - 0.30f * travel));
                 target->FillRoundedRectangle(D2D1::RoundedRect(rect(cx - ww * 0.26f, ky0, cx + ww * (0.40f - 0.09f * travel), y1 + 9 - 8 * travel), 3 * s, 3 * s), brush);
-                key_image(2, travel, rect(cx - ww * 0.3f, ky0, cx + ww * 0.3f, y1));
+                key_image(2, travel, rect(cx - ww * 0.3f, ky0, cx + ww * 0.3f, y1), variant(w, kb_blacks));
                 continue;
             }
             // A drawn sharp from above: its shadow on the whites, its foot, and its top face, narrower

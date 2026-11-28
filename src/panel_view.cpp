@@ -56,6 +56,7 @@ struct Moving {
 
 constexpr int scale_command = 1000;  // menu id is this plus the percentage
 constexpr int shot_command = 1999;
+constexpr int prefs_command = 1503;  // the preferences page, in place of the panel
 constexpr int syx_command = 1500;    // load a .syx or .mid into MIDI IN, as a sequencer would
 constexpr int factory_command = 1501;  // forget the stored memory
 constexpr int gain_command = 1600;     // plus 0-24: output gain in dB
@@ -766,6 +767,8 @@ struct PanelView::Impl {
 
     void scale_menu(LPARAM at) {
         HMENU menu = CreatePopupMenu();
+        AppendMenuW(menu, MF_STRING | (prefs_open ? MF_CHECKED : 0), prefs_command, L"Preferences...");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, syx_command, L"Load .syx / .mid into MIDI IN...");
         size_t sent = engine.sysex_sent();
         wchar_t dump_text[96];
@@ -972,12 +975,184 @@ struct PanelView::Impl {
     float left() const { return roundf(panel_c_w * sx()); }
     D2D1::Matrix3x2F shift() const { return D2D1::Matrix3x2F::Translation(left(), 0); }
 
+    // ---------------------------------------------------------------- the preferences page
+    // The choices of the menu (panel, display and lamps, output gain, size) on a page of their own,
+    // drawn in place of the panel. Opened from the menu or the gear in the top right corner; every
+    // choice takes effect at once and is kept as the menu keeps it. The page is 1000 units wide.
+    bool prefs_open = false;
+    struct PrefsHit { D2D1_RECT_F box; int kind, value; };  // kind: 0 panel, 1 display, 2 gain, 3 size, 4 done
+    std::vector<PrefsHit> prefs_hits;
+
+    D2D1_RECT_F gear_box() const {
+        float g = std::max(15.f, 24 * sx());
+        return D2D1::RectF(width - g - 4, 4, width - 4.f, g + 4);
+    }
+
+    void draw_gear() {
+        D2D1_RECT_F b = gear_box();
+        D2D1_POINT_2F c = D2D1::Point2F((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+        float r = (b.right - b.left) / 2;
+        brush->SetColor(D2D1::ColorF(0, 0, 0, 0.45f));
+        target->FillEllipse(D2D1::Ellipse(c, r, r), brush);
+        brush->SetColor(D2D1::ColorF(0.93f, 0.93f, 0.9f, 0.95f));
+        for (int i = 0; i < 8; i++) {
+            float a = i * 3.14159265f / 4;
+            target->DrawLine(D2D1::Point2F(c.x + cosf(a) * r * 0.42f, c.y + sinf(a) * r * 0.42f), D2D1::Point2F(c.x + cosf(a) * r * 0.74f, c.y + sinf(a) * r * 0.74f), brush, r * 0.26f);
+        }
+        target->DrawEllipse(D2D1::Ellipse(c, r * 0.44f, r * 0.44f), brush, r * 0.24f);
+    }
+
+    void draw_prefs() {
+        prefs_hits.clear();
+        const float u = width / 1000.f;
+        target->SetTransform(D2D1::Matrix3x2F::Identity());
+        target->Clear(D2D1::ColorF(0x141518));
+        IDWriteFactory* dw = nullptr;
+        DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)&dw);
+        IDWriteTextFormat* title = nullptr, *head = nullptr, *label = nullptr;
+        if (dw) {
+            dw->CreateTextFormat(L"Arial", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15 * u, L"", &title);
+            dw->CreateTextFormat(L"Arial", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 8.5f * u, L"", &head);
+            dw->CreateTextFormat(L"Arial", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_CONDENSED, 8 * u, L"", &label);
+            if (label) { label->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER); label->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); }
+        }
+        auto box = [&](float x, float y, float w, float h) { return D2D1::RectF(x * u, y * u, (x + w) * u, (y + h) * u); };
+        auto text = [&](IDWriteTextFormat* f, const wchar_t* str, float x, float y, float w, float h, uint32_t argb) {
+            if (!f) return;
+            brush->SetColor(color(argb));
+            target->DrawText(str, (UINT32)wcslen(str), f, box(x, y, w, h), brush);
+        };
+        auto name_of = [](const char* name, wchar_t* out) { swprintf(out, 40, L"%hs", name); };
+        const uint32_t ink = 0xffe6e7ea, dim = 0xff8d9097, accent = 0xfff6c416;
+        auto chosen = [&](float x, float y, float w, float h, bool on) {
+            brush->SetColor(color(on ? accent : 0xff3a3c42));
+            target->DrawRoundedRectangle(D2D1::RoundedRect(box(x - 2, y - 2, w + 4, h + 4), 5 * u, 5 * u), brush, (on ? 2.2f : 1.f) * u);
+        };
+        text(title, L"OB-12  Preferences", 22, 10, 400, 22, ink);
+
+        // The panel: its colours, and the photo skin when its images are there.
+        text(head, L"PANEL", 22, 38, 200, 12, dim);
+        const float tw = 108, th = 62;
+        int panels = panel_colour_count + (photo_available ? 1 : 0);
+        for (int i = 0; i < panels; i++) {
+            float x = 22 + i * (tw + 12), y = 54;
+            bool photo = i == panel_colour_count;
+            const PanelColours& c = panel_colour_sets[photo ? 0 : i];
+            D2D1_ROUNDED_RECT tile = D2D1::RoundedRect(box(x, y, tw, th), 4 * u, 4 * u);
+            brush->SetColor(color(c.panel));
+            target->FillRoundedRectangle(tile, brush);
+            if (photo && photo_ready()) { aim_surface(sx(), 0); target->FillRoundedRectangle(tile, photo_brush); }
+            brush->SetColor(color(c.print));
+            target->DrawRoundedRectangle(D2D1::RoundedRect(box(x + 6, y + 6, tw - 12, th - 26), 3 * u, 3 * u), brush, 0.9f * u);
+            int g = 0x14 + c.lift;
+            for (int k = 0; k < 3; k++) {  // three knobs, as the panel wears them
+                D2D1_POINT_2F at = D2D1::Point2F((x + 26 + k * 28) * u, (y + 24) * u);
+                if (photo && photo_knob) target->DrawBitmap(photo_knob, D2D1::RectF(at.x - 9 * u, at.y - 9 * u, at.x + 9 * u, at.y + 9 * u), 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                else {
+                    brush->SetColor(D2D1::ColorF(g / 255.f, g / 255.f, (g + 2) / 255.f));
+                    target->FillEllipse(D2D1::Ellipse(at, 8 * u, 8 * u), brush);
+                    brush->SetColor(color(0xffd6d6d4));
+                    target->DrawLine(at, D2D1::Point2F(at.x, at.y - 7 * u), brush, 1.2f * u);
+                }
+            }
+            wchar_t name[40];
+            if (photo) wcscpy(name, L"Photo"); else name_of(c.name, name);
+            text(label, name, x, y + th - 19, tw, 16, c.print);
+            chosen(x, y, tw, th, current_colours() == i);
+            prefs_hits.push_back({box(x, y, tw, th), 0, i});
+        }
+
+        // The display and the lamps.
+        text(head, L"DISPLAY AND LAMPS", 22, 128, 300, 12, dim);
+        for (int i = 0; i < panel_skin_count; i++) {
+            float x = 22 + i * (tw + 12), y = 144;
+            const PanelSkin& k = panel_skins[i];
+            brush->SetColor(color(0xff222327));
+            target->FillRoundedRectangle(D2D1::RoundedRect(box(x, y, tw, th), 4 * u, 4 * u), brush);
+            brush->SetColor(D2D1::ColorF(k.off[0] / 255, k.off[1] / 255, k.off[2] / 255));
+            target->FillRectangle(box(x + 8, y + 8, tw - 38, th - 30), brush);
+            if (label) {
+                brush->SetColor(D2D1::ColorF(k.on[0] / 255, k.on[1] / 255, k.on[2] / 255));
+                target->DrawText(L"OB-12", 5, label, box(x + 8, y + 8, tw - 38, th - 30), brush);
+            }
+            D2D1_POINT_2F lamp = D2D1::Point2F((x + tw - 15) * u, (y + 24) * u);
+            brush->SetColor(D2D1::ColorF(k.glow[0], k.glow[1], k.glow[2], 0.28f));
+            target->FillEllipse(D2D1::Ellipse(lamp, 9 * u, 9 * u), brush);
+            brush->SetColor(D2D1::ColorF(k.lamp[0], k.lamp[1], k.lamp[2]));
+            target->FillEllipse(D2D1::Ellipse(lamp, 5.5f * u, 5.5f * u), brush);
+            wchar_t name[40];
+            name_of(k.name, name);
+            text(label, name, x, y + th - 19, tw, 16, ink);
+            chosen(x, y, tw, th, current_skin() == i);
+            prefs_hits.push_back({box(x, y, tw, th), 1, i});
+        }
+
+        // Output gain, 0 to +24 dB.
+        const float rx = 640, rw = 338;
+        wchar_t gain_text[48];
+        int now_db = PanelView::output_gain_db();
+        swprintf(gain_text, 48, L"OUTPUT GAIN   %ls%d dB", now_db ? L"+" : L"", now_db);
+        text(head, gain_text, rx, 38, rw, 12, dim);
+        for (int db = 0; db <= 24; db++) {
+            float x = rx + db * (rw / 25), w = rw / 25 - 1.6f;
+            brush->SetColor(color(db <= now_db ? accent : 0xff2f3136));
+            target->FillRectangle(box(x, 56, w, 20), brush);
+            prefs_hits.push_back({box(x, 52, rw / 25, 28), 2, db});
+        }
+        text(label, L"0", rx - 4, 78, 16, 12, dim);
+        text(label, L"+12", rx + 12 * (rw / 25) - 4, 78, 22, 12, dim);
+        text(label, L"+24", rx + 24 * (rw / 25) - 6, 78, 22, 12, dim);
+
+        // Size, where the host lets the editor ask for one.
+        if (width_request) {
+            text(head, L"SIZE", rx, 104, rw, 12, dim);
+            int n = sizeof scale_percents / sizeof scale_percents[0];
+            for (int i = 0; i < n; i++) {
+                float x = rx + i * (rw / n), w = rw / n - 5;
+                bool on = std::abs(width - PanelView::base_width * scale_percents[i] / 100) < 4;
+                brush->SetColor(color(on ? accent : 0xff2f3136));
+                target->FillRoundedRectangle(D2D1::RoundedRect(box(x, 120, w, 22), 3 * u, 3 * u), brush);
+                wchar_t t[16];
+                swprintf(t, 16, L"%d%%", scale_percents[i]);
+                text(label, t, x, 120, w, 22, on ? 0xff141518 : ink);
+                prefs_hits.push_back({box(x, 120, w, 22), 3, scale_percents[i]});
+            }
+        }
+
+        // Back to the panel.
+        brush->SetColor(color(accent));
+        target->FillRoundedRectangle(D2D1::RoundedRect(box(rx + rw - 110, 176, 110, 30), 4 * u, 4 * u), brush);
+        text(label, L"DONE", rx + rw - 110, 176, 110, 30, 0xff141518);
+        prefs_hits.push_back({box(rx + rw - 110, 176, 110, 30), 4, 0});
+        text(label, L"Choices apply at once and are kept for every project.", rx, 182, rw - 120, 18, dim);
+
+        release(title); release(head); release(label); release(dw);
+    }
+
+    void prefs_click(float x, float y) {
+        for (const PrefsHit& h : prefs_hits) {
+            if (x < h.box.left || x > h.box.right || y < h.box.top || y > h.box.bottom) continue;
+            if (h.kind == 0) write_colours(h.value);
+            else if (h.kind == 1) write_skin(h.value);
+            else if (h.kind == 2) write_gain(h.value);
+            else if (h.kind == 3) { if (width_request) width_request(PanelView::base_width * h.value / 100); }
+            else prefs_open = false;
+            break;
+        }
+        InvalidateRect(window, nullptr, FALSE);
+    }
+
     void paint() {
         make_target();
         if (!target) return;
         if (colours_shown != current_colours() || photo_shown != photo_on()) { recolour(); render_art(); }  // chosen in any open panel
         target->BeginDraw();
         target->Clear(color(panel_now().panel));
+        if (prefs_open) {
+            draw_prefs();
+            if (target->EndDraw() == D2DERR_RECREATE_TARGET) drop_target();
+            return;
+        }
         if (art) target->DrawBitmap(art);
         float s = sx();
         target->SetTransform(shift());  // all below in frame units from the art's origin; Panel C at x < 0
@@ -1024,6 +1199,7 @@ struct PanelView::Impl {
             target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(k.x * s, k.y * s), 21 * s, 12 * s), brush);
         }
         target->SetTransform(D2D1::Matrix3x2F::Identity());
+        draw_gear();
         if (target->EndDraw() == D2DERR_RECREATE_TARGET) drop_target();
     }
 
@@ -1034,6 +1210,13 @@ struct PanelView::Impl {
     }
 
     void mouse_down(int x, int y) {
+        if (prefs_open) { prefs_click((float)x, (float)y); return; }
+        D2D1_RECT_F gear = gear_box();
+        if (x >= gear.left && x <= gear.right && y >= gear.top && y <= gear.bottom) {
+            prefs_open = true;
+            InvalidateRect(window, nullptr, FALSE);
+            return;
+        }
         float s = sx();
         float fx = (x - left()) / s, fy = y / s;
         SetCapture(window);
@@ -1104,6 +1287,7 @@ struct PanelView::Impl {
             // reaching this window must not be taken for a size or a gain.
             if (lparam != 0 || HIWORD(wparam) != 0) break;
             int percent = (int)LOWORD(wparam) - scale_command;
+            if (LOWORD(wparam) == prefs_command) { self->prefs_open = !self->prefs_open; InvalidateRect(hwnd, nullptr, FALSE); return 0; }
             if (LOWORD(wparam) == syx_command) { self->load_sysex(); return 0; }
             if (LOWORD(wparam) == factory_command) { self->reset_memory(); return 0; }
             if (LOWORD(wparam) == dump_command) { self->save_dump(); return 0; }
@@ -1131,6 +1315,7 @@ struct PanelView::Impl {
 PanelView::PanelView(Engine& engine, const std::string& art_file) : impl(new Impl(engine)) {
     D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &impl->factory);
     impl->load(art_file);
+    if (getenv("OB12_PANEL_PREFS")) impl->prefs_open = true;  // study: a shot of the preferences page
     {  // the photo skin's folder: beside the rom folder the art file is in
         std::string folder = art_file.substr(0, art_file.find_last_of("\\/"));
         folder = folder.substr(0, folder.find_last_of("\\/")) + "\\skin";

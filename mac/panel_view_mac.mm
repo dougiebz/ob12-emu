@@ -944,7 +944,7 @@ struct PanelArt {
         }
         if (hypotf(fx - panel_dial_x, fy - panel_dial_y) < panel_dial_r) {
             drag_dial = true;
-            dial_grab = atan2f(fx - panel_dial_x, -(fy - panel_dial_y)) * 180 / 3.14159265f;
+            dial_grab = fy;  // dragged up and down, as on Windows: 10 frame units a detent
             dial_rest = 0;
         }
     }
@@ -953,10 +953,8 @@ struct PanelArt {
         if (drag_pot >= 0) set_pot(drag_pot, drag_start_value + (int)((drag_start_y - y) * 256 / std::max(60, height / 3)));
         if (drag_dial) {
             float s = sx();
-            float a = atan2f((x - left()) / s - panel_dial_x, -(y / s - panel_dial_y)) * 180 / 3.14159265f;
-            float d = a - dial_grab;
-            if (d > 180) d -= 360;
-            if (d < -180) d += 360;
+            float a = y / s;
+            float d = (dial_grab - a) * 1.5f;
             dial_grab = a;
             dial_angle += d;
             dial_rest += d;

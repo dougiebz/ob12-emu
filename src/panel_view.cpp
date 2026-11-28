@@ -56,6 +56,7 @@ struct Moving {
 
 constexpr int scale_command = 1000;  // menu id is this plus the percentage
 constexpr int shot_command = 1999;
+constexpr int bottom_command = 1504;  // the keyboard section under the panel, on or off
 constexpr int prefs_command = 1503;  // the preferences page, in place of the panel
 constexpr int syx_command = 1500;    // load a .syx or .mid into MIDI IN, as a sequencer would
 constexpr int factory_command = 1501;  // forget the stored memory
@@ -141,6 +142,31 @@ void write_colours(int i) {
 // the unit's own colours for the print, which stays the vector art.
 std::atomic<bool> photo_available{false};
 bool photo_on() { return photo_available && current_colours() == panel_colour_count; }
+// The keyboard section: the part of the unit below the panel, with the two wheels, the ribbon and
+// the 49 keys. Off as the panel was; a user setting (keyboard_section.txt). bottom_h is its height in
+// frame units, under the panel's 687.
+constexpr float bottom_h = 440;
+std::atomic<int> bottom_index{-1};
+std::string bottom_file(bool make_folder) {
+    std::string name = skin_file(make_folder);
+    return name.empty() ? name : name.substr(0, name.size() - strlen("display_skin.txt")) + "keyboard_section.txt";
+}
+bool bottom_on() {
+    int i = bottom_index.load();
+    if (i < 0) {
+        i = 0;
+        if (FILE* f = fopen(bottom_file(false).c_str(), "r")) { if (fscanf(f, "%d", &i) != 1) i = 0; fclose(f); }
+        i = i ? 1 : 0;
+        bottom_index = i;
+    }
+    return i != 0;
+}
+void write_bottom(bool on) {
+    bottom_index = on ? 1 : 0;
+    if (FILE* f = fopen(bottom_file(true).c_str(), "w")) { fprintf(f, "%d\n", on ? 1 : 0); fclose(f); }
+}
+float tall() { return bottom_on() ? 1 + bottom_h / panel_frame_h : 1; }  // the view's height in panels
+
 const PanelColours& panel_now() { return panel_colour_sets[current_colours() < panel_colour_count ? current_colours() : 0]; }
 const UINT_PTR frame_timer = 1;
 
@@ -768,6 +794,7 @@ struct PanelView::Impl {
     void scale_menu(LPARAM at) {
         HMENU menu = CreatePopupMenu();
         AppendMenuW(menu, MF_STRING | (prefs_open ? MF_CHECKED : 0), prefs_command, L"Preferences...");
+        AppendMenuW(menu, MF_STRING | (bottom_on() ? MF_CHECKED : 0), bottom_command, L"Keyboard section");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, syx_command, L"Load .syx / .mid into MIDI IN...");
         size_t sent = engine.sysex_sent();
@@ -970,10 +997,142 @@ struct PanelView::Impl {
 
     // The canvas: Panel C's column (panel_c_w frame units), then the art. art_scale is pixels per art
     // unit, sx pixels per frame unit, left the column's width in whole pixels.
-    float art_scale() const { return std::min(width / (art_w * (1 + panel_c_w / panel_frame_w)), height / art_h); }
+    float art_scale() const { return std::min(width / (art_w * (1 + panel_c_w / panel_frame_w)), height / (art_h * tall())); }
     float sx() const { return art_scale() * art_w / panel_frame_w; }
     float left() const { return roundf(panel_c_w * sx()); }
     D2D1::Matrix3x2F shift() const { return D2D1::Matrix3x2F::Translation(left(), 0); }
+
+    // ---------------------------------------------------------------- the keyboard section
+    // Under the panel, as on the unit: pitch and modulation wheels, the ribbon (drawn only) and 49
+    // keys, C2 to C6. The keys and the wheels go to the Master's MIDI input on channel 1, as a
+    // keyboard on MIDI IN would. Frame units from the window's left edge; the panel ends at 687.
+    bool bottom_shown = false;
+    int kb_note = -1;         // the key held by the mouse, a MIDI note
+    int wheel_drag = 0;       // 1 pitch, 2 modulation
+    float pitch_pos = 0;      // -1 to 1, springs back
+    float mod_pos = 0;        // 0 to 1, stays
+    static constexpr float panel_h = 687;  // panel_frame_h, as a constant expression
+    static constexpr float kx0 = 700, kx1 = 2796, ky0 = panel_h + 16, ky1 = panel_h + 424;
+    static constexpr float wy0 = panel_h + 40, wy1 = panel_h + 230;
+    static constexpr float pitch_x = 170, mod_x = 270, wheel_w = 70;
+
+    static int white_note(int w) {
+        static const int step[7] = {0, 2, 4, 5, 7, 9, 11};
+        return 36 + (w / 7) * 12 + step[w % 7];
+    }
+    static bool sharp_after(int w) { int k = w % 7; return w < 28 && (k == 0 || k == 1 || k == 3 || k == 4 || k == 5); }
+
+    int note_at(float x, float y) const {
+        if (x < kx0 || x >= kx1 || y < ky0 || y > ky1) return -1;
+        const float ww = (kx1 - kx0) / 29;
+        if (y < ky0 + (ky1 - ky0) * 0.62f)
+            for (int w = 0; w < 28; w++)
+                if (sharp_after(w) && fabsf(x - (kx0 + (w + 1) * ww)) < ww * 0.3f) return white_note(w) + 1;
+        return white_note(std::min(28, (int)((x - kx0) / ww)));
+    }
+    void note(int n, bool on, int velocity) {
+        uint8_t bytes[3] = {(uint8_t)(on ? 0x90 : 0x80), (uint8_t)n, (uint8_t)velocity};
+        engine.midi(bytes, 3);
+    }
+    void send_wheels(int which) {
+        if (which == 1) {
+            int bend = std::max(0, std::min(16383, 8192 + (int)lroundf(pitch_pos * 8191)));
+            uint8_t bytes[3] = {0xE0, (uint8_t)(bend & 0x7f), (uint8_t)(bend >> 7)};
+            engine.midi(bytes, 3);
+        } else {
+            uint8_t bytes[3] = {0xB0, 1, (uint8_t)std::max(0, std::min(127, (int)lroundf(mod_pos * 127)))};
+            engine.midi(bytes, 3);
+        }
+    }
+    bool bottom_down(float x, float y) {  // frame units; false: not on the keyboard section
+        if (!bottom_on() || y < panel_frame_h) return false;
+        SetCapture(window);
+        if (y >= wy0 - 10 && y <= wy1 + 10 && x >= pitch_x - 10 && x <= mod_x + wheel_w + 10) {
+            wheel_drag = x < (pitch_x + wheel_w + mod_x) / 2 ? 1 : 2;
+            bottom_move(x, y);
+            return true;
+        }
+        int n = note_at(x, y);
+        if (n >= 0) {
+            kb_note = n;
+            note(n, true, std::max(20, std::min(127, (int)(30 + 97 * (y - ky0) / (ky1 - ky0)))));  // lower on the key is louder
+        }
+        return true;
+    }
+    void bottom_move(float x, float y) {
+        if (wheel_drag) {
+            float at = std::max(0.f, std::min(1.f, (wy1 - y) / (wy1 - wy0)));
+            if (wheel_drag == 1) pitch_pos = at * 2 - 1; else mod_pos = at;
+            send_wheels(wheel_drag);
+        } else if (kb_note >= 0) {
+            int n = note_at(x, y);
+            if (n >= 0 && n != kb_note) { note(kb_note, false, 0); kb_note = n; note(n, true, 90); }  // a slide along the keys
+        }
+    }
+    void bottom_up() {
+        if (kb_note >= 0) note(kb_note, false, 0);
+        kb_note = -1;
+        if (wheel_drag == 1) { pitch_pos = 0; send_wheels(1); }
+        wheel_drag = 0;
+        ReleaseCapture();
+    }
+
+    void draw_bottom(float s) {
+        const float top = panel_frame_h * s;
+        if (photo_shown) { aim_surface(s, 0); target->FillRectangle(D2D1::RectF(0, top, (float)width, (float)height), photo_brush); }
+        else { brush->SetColor(color(panel_now().panel)); target->FillRectangle(D2D1::RectF(0, top, (float)width, (float)height), brush); }
+        auto rect = [&](float x0, float y0, float x1, float y1) { return D2D1::RectF(x0 * s, y0 * s, x1 * s, y1 * s); };
+        // The wheels in their wells, the ribbon.
+        for (int i = 0; i < 2; i++) {
+            float x = i ? mod_x : pitch_x, at = i ? mod_pos : (pitch_pos + 1) / 2;
+            brush->SetColor(color(0xff09090b));
+            target->FillRoundedRectangle(D2D1::RoundedRect(rect(x - 6, wy0 - 8, x + wheel_w + 6, wy1 + 8), 8 * s, 8 * s), brush);
+            brush->SetColor(color(0xff232428));
+            target->FillRoundedRectangle(D2D1::RoundedRect(rect(x, wy0, x + wheel_w, wy1), 14 * s, 14 * s), brush);
+            brush->SetColor(color(0xff34363b));
+            for (int k = 1; k < 12; k++) {  // the grip ribs move with the wheel
+                float y = wy0 + fmodf(k * (wy1 - wy0) / 12 + (0.5f - at) * 60 + 600, wy1 - wy0);
+                target->DrawLine(D2D1::Point2F((x + 6) * s, y * s), D2D1::Point2F((x + wheel_w - 6) * s, y * s), brush, 2 * s);
+            }
+            float y = wy1 - at * (wy1 - wy0);
+            brush->SetColor(color(0xffd6d6d4));
+            target->FillRectangle(rect(x + 8, y - 2.5f, x + wheel_w - 8, y + 2.5f), brush);
+        }
+        brush->SetColor(color(0xff09090b));
+        target->FillRoundedRectangle(D2D1::RoundedRect(rect(150, panel_frame_h + 330, 590, panel_frame_h + 384), 4 * s, 4 * s), brush);
+        IDWriteFactory* dw = nullptr;
+        DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)&dw);
+        IDWriteTextFormat* label = nullptr;
+        if (dw) dw->CreateTextFormat(L"Arial", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_CONDENSED, 13.5f * s, L"", &label);
+        if (label) {
+            label->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            brush->SetColor(color(panel_now().print));
+            target->DrawText(L"PITCH", 5, label, rect(pitch_x - 30, wy1 + 22, pitch_x + wheel_w + 30, wy1 + 44), brush);
+            target->DrawText(L"MODULATION", 10, label, rect(mod_x - 30, wy1 + 22, mod_x + wheel_w + 30, wy1 + 44), brush);
+            target->DrawText(L"RIBBON", 6, label, rect(150, panel_frame_h + 392, 590, panel_frame_h + 414), brush);
+        }
+        release(label); release(dw);
+        // The keys on their bed: whites, then the sharps over them.
+        const float ww = (kx1 - kx0) / 29;
+        brush->SetColor(color(0xff0b0b0d));
+        target->FillRectangle(rect(kx0 - 10, ky0 - 16, kx1 + 10, ky1 + 8), brush);
+        for (int w = 0; w < 29; w++) {
+            bool held = kb_note == white_note(w);
+            brush->SetColor(color(held ? 0xffc9c6bc : 0xfff3f1e9));
+            target->FillRoundedRectangle(D2D1::RoundedRect(rect(kx0 + w * ww + 1.5f, ky0, kx0 + (w + 1) * ww - 1.5f, ky1), 4 * s, 4 * s), brush);
+            brush->SetColor(D2D1::ColorF(0, 0, 0, 0.10f));
+            target->FillRectangle(rect(kx0 + w * ww + 1.5f, ky1 - 22, kx0 + (w + 1) * ww - 1.5f, ky1 - 6), brush);
+        }
+        for (int w = 0; w < 28; w++) {
+            if (!sharp_after(w)) continue;
+            float cx = kx0 + (w + 1) * ww, y1 = ky0 + (ky1 - ky0) * 0.62f;
+            bool held = kb_note == white_note(w) + 1;
+            brush->SetColor(color(0xff0d0d0f));
+            target->FillRoundedRectangle(D2D1::RoundedRect(rect(cx - ww * 0.3f, ky0 - 4, cx + ww * 0.3f, y1), 3 * s, 3 * s), brush);
+            brush->SetColor(color(held ? 0xff4a4b52 : 0xff2a2b30));
+            target->FillRoundedRectangle(D2D1::RoundedRect(rect(cx - ww * 0.22f, ky0 - 4, cx + ww * 0.22f, y1 - (held ? 6 : 14)), 3 * s, 3 * s), brush);
+        }
+    }
 
     // ---------------------------------------------------------------- the preferences page
     // The choices of the menu (panel, display and lamps, output gain, size) on a page of their own,
@@ -1119,6 +1278,17 @@ struct PanelView::Impl {
             }
         }
 
+        // The keyboard section under the panel.
+        text(head, L"KEYBOARD SECTION", rx, 150, 150, 12, dim);
+        for (int i = 0; i < 2; i++) {
+            float x = rx + 150 + i * 62;
+            bool on = (bottom_on() ? 1 : 0) == i;
+            brush->SetColor(color(on ? accent : 0xff2f3136));
+            target->FillRoundedRectangle(D2D1::RoundedRect(box(x, 145, 56, 22), 3 * u, 3 * u), brush);
+            text(label, i ? L"On" : L"Off", x, 145, 56, 22, on ? 0xff141518 : ink);
+            prefs_hits.push_back({box(x, 145, 56, 22), 5, i});
+        }
+
         // Back to the panel.
         brush->SetColor(color(accent));
         target->FillRoundedRectangle(D2D1::RoundedRect(box(rx + rw - 110, 176, 110, 30), 4 * u, 4 * u), brush);
@@ -1129,6 +1299,16 @@ struct PanelView::Impl {
         release(title); release(head); release(label); release(dw);
     }
 
+    // The view grows or shrinks by the keyboard section: the owner is asked for the same width again,
+    // and gives the height that goes with it.
+    void set_bottom(bool on) {
+        if (on == bottom_on()) return;
+        if (kb_note >= 0 || wheel_drag) bottom_up();
+        write_bottom(on);
+        if (width_request) width_request(width);
+        InvalidateRect(window, nullptr, FALSE);
+    }
+
     void prefs_click(float x, float y) {
         for (const PrefsHit& h : prefs_hits) {
             if (x < h.box.left || x > h.box.right || y < h.box.top || y > h.box.bottom) continue;
@@ -1136,6 +1316,7 @@ struct PanelView::Impl {
             else if (h.kind == 1) write_skin(h.value);
             else if (h.kind == 2) write_gain(h.value);
             else if (h.kind == 3) { if (width_request) width_request(PanelView::base_width * h.value / 100); }
+            else if (h.kind == 5) set_bottom(h.value != 0);
             else prefs_open = false;
             break;
         }
@@ -1145,7 +1326,7 @@ struct PanelView::Impl {
     void paint() {
         make_target();
         if (!target) return;
-        if (colours_shown != current_colours() || photo_shown != photo_on()) { recolour(); render_art(); }  // chosen in any open panel
+        if (colours_shown != current_colours() || photo_shown != photo_on() || bottom_shown != bottom_on()) { bottom_shown = bottom_on(); recolour(); render_art(); }  // chosen in any open panel
         target->BeginDraw();
         target->Clear(color(panel_now().panel));
         if (prefs_open) {
@@ -1199,6 +1380,7 @@ struct PanelView::Impl {
             target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(k.x * s, k.y * s), 21 * s, 12 * s), brush);
         }
         target->SetTransform(D2D1::Matrix3x2F::Identity());
+        if (bottom_shown) draw_bottom(sx());
         draw_gear();
         if (target->EndDraw() == D2DERR_RECREATE_TARGET) drop_target();
     }
@@ -1217,6 +1399,7 @@ struct PanelView::Impl {
             InvalidateRect(window, nullptr, FALSE);
             return;
         }
+        if (bottom_down(x / sx(), y / sx())) { InvalidateRect(window, nullptr, FALSE); return; }
         float s = sx();
         float fx = (x - left()) / s, fy = y / s;
         SetCapture(window);
@@ -1245,6 +1428,7 @@ struct PanelView::Impl {
     // The dial is dragged up and down, as the knobs are: up turns it clockwise, value up. Every 15
     // degrees is one encoder detent, and 10 frame units of travel are one detent at any size.
     void mouse_move(int x, int y) {
+        if (kb_note >= 0 || wheel_drag) { bottom_move(x / sx(), y / sx()); InvalidateRect(window, nullptr, FALSE); return; }
         if (drag_pot >= 0) set_pot(drag_pot, drag_start_value + (drag_start_y - y) * 256 / std::max(60, height / 3));
         if (drag_dial) {
             float s = sx();
@@ -1260,6 +1444,7 @@ struct PanelView::Impl {
     }
 
     void mouse_up() {
+        if (kb_note >= 0 || wheel_drag) { bottom_up(); InvalidateRect(window, nullptr, FALSE); return; }
         if (down_key >= 0) engine.key(panel_keys[down_key].bar, panel_keys[down_key].bit, false);
         down_key = drag_pot = -1;
         drag_dial = false;
@@ -1287,6 +1472,7 @@ struct PanelView::Impl {
             // reaching this window must not be taken for a size or a gain.
             if (lparam != 0 || HIWORD(wparam) != 0) break;
             int percent = (int)LOWORD(wparam) - scale_command;
+            if (LOWORD(wparam) == bottom_command) { self->set_bottom(!bottom_on()); return 0; }
             if (LOWORD(wparam) == prefs_command) { self->prefs_open = !self->prefs_open; InvalidateRect(hwnd, nullptr, FALSE); return 0; }
             if (LOWORD(wparam) == syx_command) { self->load_sysex(); return 0; }
             if (LOWORD(wparam) == factory_command) { self->reset_memory(); return 0; }
@@ -1389,6 +1575,6 @@ int PanelView::output_gain_db() {
 }
 float PanelView::output_gain() { return powf(10.f, output_gain_db() / 20.f); }
 
-float PanelView::aspect() const { return impl->art_w * (1 + panel_c_w / panel_frame_w) / impl->art_h; }
+float PanelView::aspect() const { return impl->art_w * (1 + panel_c_w / panel_frame_w) / (impl->art_h * tall()); }
 
 void PanelView::on_width_request(std::function<void(int)> request) { impl->width_request = std::move(request); }

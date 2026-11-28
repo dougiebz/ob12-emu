@@ -1,9 +1,9 @@
 @echo off
 rem OB-12 CLAP. Needs build_master.bat and build_engine.bat first.
-rem SDK path: a local copy of the CLAP headers (github.com/free-audio/clap, MIT), set below or in OB12_CLAPSDK.
+rem SDK path: a local copy of the CLAP headers (github.com/free-audio/clap, MIT), set in OB12_CLAPSDK.
 call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1
 cd /d F:\Claude\OB-12
-if "%OB12_CLAPSDK%"=="" set OB12_CLAPSDK=F:\Claude\clap
+if "%OB12_CLAPSDK%"=="" echo set OB12_CLAPSDK to a copy of the CLAP headers& exit /b 1
 set SDK=%OB12_CLAPSDK%
 set CC="C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin\clang-cl.exe"
 set FLAGS=/O2 /clang:-O3 /EHsc /std:c++17 /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /w /Isrc /I"%SDK%\include"

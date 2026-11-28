@@ -809,7 +809,7 @@ struct PanelArt {
     float pitch_pos = 0;      // -1 to 1, springs back
     float mod_pos = 0;        // 0 to 1, stays
     static constexpr float panel_h = 687;  // panel_frame_h, as a constant expression
-    static constexpr float kx0 = 578, kx1 = 2546, ky0 = panel_h + 8, ky1 = panel_h + 440;  // the keys end at the case's front edge
+    static constexpr float kx0 = 578, kx1 = 2546, ky0 = panel_h + 14, ky1 = panel_h + 440;  // the keys end at the case's front edge
     static constexpr float wy0 = panel_h + 32, wy1 = panel_h + 198;
     static constexpr float pitch_x = 112, mod_x = 202, wheel_w = 64;
 
@@ -885,7 +885,7 @@ struct PanelArt {
         return changed;
     }
 
-    void draw_bottom(CGContextRef c, CGRect visible) {
+    void draw_bottom(CGContextRef c, CGRect visible, float backing) {
         const float s = sx();
         if (!CGRectIsInfinite(visible) && !CGRectIntersectsRect(visible, bottom_rect())) return;
         // The ground is the art layer's: Panel C is drawn on it, right of the wheels.
@@ -920,8 +920,31 @@ struct PanelArt {
         }
         // The keys on their bed: whites, then the sharps over them.
         const float ww = (kx1 - kx0) / 29;
+        // Above the keys the case falls away to them in a narrow bevel, as wide as the margin between
+        // the frames' bottom line and the bevel itself; the far ends of the keys show in it, the whites
+        // light and the sharps dark. Left of the keys the same bevel runs down the side of their well.
+        const float by0 = panel_h, by1 = ky0 - 1, bx0 = kx0 - 6 - (by1 - by0);
+        auto bevel = [&](CGRect r) {
+            set_fill(c, panel_now().panel);
+            CGContextFillRect(c, r);
+            if (photo_shown) fill_surface(c, r, 0, backing);
+            CGContextSetRGBFillColor(c, 0, 0, 0, 0.30f);
+            CGContextFillRect(c, r);
+        };
+        bevel(rect(bx0, by0, kx1 + 6, by1));
+        bevel(rect(bx0, by1, kx0 - 6, panel_h + bottom_h));
+        CGContextSetRGBFillColor(c, 1, 1, 1, 0.16f);  // its upper edge catches the light
+        CGContextFillRect(c, rect(bx0, by0, kx1 + 6, by0 + 1.2f));
+        CGContextFillRect(c, rect(bx0, by0, bx0 + 1.2f, panel_h + bottom_h));
+        CGContextSetRGBFillColor(c, 1, 1, 1, 0.10f);
+        for (int w = 0; w < 29; w++)
+            for (int i = 0; i < 2; i++)
+                CGContextFillRect(c, rect(kx0 + w * ww + 3 + i * 4, by0 + 3 + i * 2, kx0 + (w + 1) * ww - 3 - i * 4, by1));
+        CGContextSetRGBFillColor(c, 0, 0, 0, 0.34f);
+        for (int w = 0; w < 28; w++)
+            if (sharp_after(w)) CGContextFillRect(c, rect(kx0 + (w + 1) * ww - ww * 0.3f, by0 + 3, kx0 + (w + 1) * ww + ww * 0.3f, by1));
         set_fill(c, 0xff0b0b0d);
-        CGContextFillRect(c, rect(kx0 - 6, ky0 - 8, kx1 + 6, ky1));
+        CGContextFillRect(c, rect(kx0 - 6, by1, kx1 + 6, ky1));
         const bool photo_keys = photo_shown && photo_kb[0] && photo_kb[1] && photo_kb[2] && photo_kb[3];
         // A key has three pictures: at rest, half way down, down. Between two of them it is the upper
         // one with the lower one faded over it; without the middle picture, between the outer two.
@@ -966,7 +989,7 @@ struct PanelArt {
                 // Its shadow on the whites, to the right and below: long while it stands high, short when it is down.
                 CGContextSetRGBFillColor(c, 0, 0, 0, 0.42f - 0.30f * travel);
                 fill_round(c, rect(cx - ww * 0.26f, ky0, cx + ww * (0.40f - 0.09f * travel), y1 + 9 - 8 * travel), 3 * s);
-                key_image(2, travel, rect(cx - ww * 0.3f, ky0 - 4, cx + ww * 0.3f, y1));
+                key_image(2, travel, rect(cx - ww * 0.3f, ky0, cx + ww * 0.3f, y1));
                 continue;
             }
             // A drawn sharp from above: its shadow on the whites, its foot, and its top face, narrower
@@ -975,13 +998,13 @@ struct PanelArt {
             CGContextSetRGBFillColor(c, 0, 0, 0, 0.40f - 0.30f * travel);
             CGContextFillRect(c, rect(cx - ww * 0.26f, ky0, cx + ww * (0.40f - 0.09f * travel), y1 + 9 - 8 * travel));
             set_fill(c, shade(0xff4a4b53, 0xff1d1e21, travel));  // the sides and the front catch the light
-            CGContextFillRect(c, rect(cx - ww * 0.3f, ky0 - 4, cx + ww * 0.3f, y1));
+            CGContextFillRect(c, rect(cx - ww * 0.3f, ky0, cx + ww * 0.3f, y1));
             set_fill(c, shade(0xff1d1e22, 0xff0d0d0f, travel));
-            CGContextFillRect(c, rect(cx - ww * 0.3f + 3, ky0 - 4, cx + ww * 0.3f - 3, y1 - 18 + 12 * travel));
+            CGContextFillRect(c, rect(cx - ww * 0.3f + 3, ky0, cx + ww * 0.3f - 3, y1 - 18 + 12 * travel));
         }
-        // The keys run in under the panel's edge, which shades their far ends.
-        CGContextSetRGBFillColor(c, 0, 0, 0, 0.13f);
-        for (int i = 0; i < 5; i++) CGContextFillRect(c, rect(kx0 - 6, ky0 - 8, kx1 + 6, ky0 + 4 + i * 5.f));
+        // The bevel stands over the keys' far ends and shades them.
+        CGContextSetRGBFillColor(c, 0, 0, 0, 0.10f);
+        for (int i = 0; i < 5; i++) CGContextFillRect(c, rect(kx0 - 6, ky0 - 1, kx1 + 6, ky0 + 3 + i * 4.f));
     }
 
     // ---------------------------------------------------------------- the preferences page
@@ -1467,7 +1490,7 @@ struct PanelArt {
             CGContextFillEllipseInRect(c, CGRectMake((kx - 21) * s, (ky - 12) * s, 42 * s, 24 * s));
         }
         CGContextRestoreGState(c);
-        if (bottom_on()) draw_bottom(c, visible);
+        if (bottom_on()) draw_bottom(c, visible, backing);
     }
 
     // The static art drawn as vectors, only the runs that reach `visible` (view units): for the

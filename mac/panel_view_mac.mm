@@ -1348,10 +1348,10 @@ struct PanelArt {
                 text_centred(name, print, @"OB•12", 395 * s, (panel_frame_h + 389) * s);
                 // Left of it, where the unit carries its maker's name, the emulator's author: a heavy serif
                 // wordmark of our own drawing, on the model name's baseline.
-                // With maker.png in the skin folder it is that nameplate (emblem and lettering), 40 units high, on the middle line of the model's name.
+                // With maker.png in the skin folder it is that nameplate (emblem and lettering), 46 units high, on the middle line of the model's name.
                 if (photo_available && !maker_tried) { maker_tried = true; photo_maker = load_png(skin_folder + "/maker.png"); }
                 if (photo_maker) {
-                    float h = 40, w = h * CGImageGetWidth(photo_maker) / std::max<size_t>(1, CGImageGetHeight(photo_maker));
+                    float h = 46, w = h * CGImageGetWidth(photo_maker) / std::max<size_t>(1, CGImageGetHeight(photo_maker));
                     CGRect to = CGRectMake((290 - w) * s, (panel_frame_h + 391.5f - h / 2) * s, w * s, h * s);
                     CGContextSaveGState(c);
                     CGContextSetInterpolationQuality(c, kCGInterpolationHigh);

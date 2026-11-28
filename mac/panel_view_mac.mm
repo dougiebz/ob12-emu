@@ -803,12 +803,13 @@ struct PanelArt {
     // keys, C2 to C6. The keys and the wheels go to the Master's MIDI input on channel 1, as a
     // keyboard on MIDI IN would. Frame units from the view's left edge; the panel ends at 687.
     int kb_note = -1;         // the key held by the mouse, a MIDI note
-    float kb_travel[128] = {};  // how far down each key is drawn, 0 to 1: two frames of travel each way
+    float kb_travel[128] = {};  // how far down each key is drawn, 0 to 1: about an eighth of a second each way
+    bool kb_frozen = false;     // study: the travel stays as a shot set it
     int wheel_drag = 0;       // 1 pitch, 2 modulation
     float pitch_pos = 0;      // -1 to 1, springs back
     float mod_pos = 0;        // 0 to 1, stays
     static constexpr float panel_h = 687;  // panel_frame_h, as a constant expression
-    static constexpr float kx0 = 578, kx1 = 2546, ky0 = panel_h + 8, ky1 = panel_h + 408;
+    static constexpr float kx0 = 578, kx1 = 2546, ky0 = panel_h + 8, ky1 = panel_h + 440;  // the keys end at the case's front edge
     static constexpr float wy0 = panel_h + 32, wy1 = panel_h + 198;
     static constexpr float pitch_x = 112, mod_x = 202, wheel_w = 64;
 
@@ -872,11 +873,13 @@ struct PanelArt {
         if (wheel_drag == 1) { pitch_pos = 0; send_wheels(1); }
         wheel_drag = 0;
     }
-    // A key goes down and comes up over two frames, not at once. Asked by the clock; true: redraw.
+    // A key goes down and comes up in about an eighth of a second, through its half way picture.
+    // Asked by the clock, 60 times a second; true: redraw.
     bool step_keys() {
         bool changed = false;
+        if (kb_frozen) return false;
         for (int n = 36; n <= 84; n++) {
-            float t = std::max(0.f, std::min(1.f, kb_travel[n] + (kb_note == n ? 0.5f : -0.5f)));
+            float t = std::max(0.f, std::min(1.f, kb_travel[n] + (kb_note == n ? 0.125f : -0.125f)));
             if (t != kb_travel[n]) { kb_travel[n] = t; changed = true; }
         }
         return changed;
@@ -919,11 +922,6 @@ struct PanelArt {
         const float ww = (kx1 - kx0) / 29;
         set_fill(c, 0xff0b0b0d);
         CGContextFillRect(c, rect(kx0 - 6, ky0 - 8, kx1 + 6, ky1));
-        // The keys overhang the case: under their front ends lies its dark front strip, in their shadow.
-        set_fill(c, 0xff3a3b40);
-        CGContextFillRect(c, rect(kx0 - 6, ky1 - 1, kx1 + 6, panel_h + bottom_h));
-        CGContextSetRGBFillColor(c, 0, 0, 0, 0.16f);
-        for (int i = 0; i < 5; i++) CGContextFillRect(c, rect(kx0 - 2, ky1 - 1, kx1 + 4, ky1 + 5 + i * 4.5f));
         const bool photo_keys = photo_shown && photo_kb[0] && photo_kb[1] && photo_kb[2] && photo_kb[3];
         // A key has three pictures: at rest, half way down, down. Between two of them it is the upper
         // one with the lower one faded over it; without the middle picture, between the outer two.
@@ -949,23 +947,37 @@ struct PanelArt {
                 key_image(0, kb_travel[white_note(w)], rect(kx0 + w * ww + 0.8f, ky0, kx0 + (w + 1) * ww - 0.8f, ky1));
                 continue;
             }
-            set_fill(c, shade(0xfff3f1e9, 0xffc4c1b7, kb_travel[white_note(w)]));
-            CGContextFillRect(c, rect(kx0 + w * ww + 1.2f, ky0, kx0 + (w + 1) * ww - 1.2f, ky1));
+            float travel = kb_travel[white_note(w)], x0 = kx0 + w * ww + 1.2f, x1 = kx0 + (w + 1) * ww - 1.2f;
+            set_fill(c, shade(0xfff3f1e9, 0xffcfccc2, travel));
+            CGContextFillRect(c, rect(x0, ky0, x1, ky1));
+            CGContextSetRGBFillColor(c, 0, 0, 0, 0.05f);  // its right edge turns away from the light
+            CGContextFillRect(c, rect(x1 - 3, ky0, x1, ky1));
+            if (travel > 0) CGContextSetRGBFillColor(c, 0, 0, 0, 0.09f * travel);
+            for (int i = 0; i < 3 && travel > 0; i++) {  // going down, its neighbours shade both its edges
+                CGContextFillRect(c, rect(x0, ky0, x0 + 3 + i * 3, ky1));
+                CGContextFillRect(c, rect(x1 - 3 - i * 3, ky0, x1, ky1));
+            }
         }
         for (int w = 0; w < 28; w++) {
             if (!sharp_after(w)) continue;
             float cx = kx0 + (w + 1) * ww, y1 = ky0 + (ky1 - ky0) * 0.62f;
             float travel = kb_travel[white_note(w) + 1];
             if (photo_keys) {
-                CGContextSetRGBFillColor(c, 0, 0, 0, 0.38f - 0.20f * travel);  // its shadow on the whites, to the right and below
-                fill_round(c, rect(cx - ww * 0.26f, ky0, cx + ww * 0.36f, y1 + 6), 3 * s);
+                // Its shadow on the whites, to the right and below: long while it stands high, short when it is down.
+                CGContextSetRGBFillColor(c, 0, 0, 0, 0.42f - 0.30f * travel);
+                fill_round(c, rect(cx - ww * 0.26f, ky0, cx + ww * (0.40f - 0.09f * travel), y1 + 9 - 8 * travel), 3 * s);
                 key_image(2, travel, rect(cx - ww * 0.3f, ky0 - 4, cx + ww * 0.3f, y1));
                 continue;
             }
-            CGContextSetRGBFillColor(c, 0, 0, 0, 0.30f - 0.16f * travel);  // its shadow on the whites
-            CGContextFillRect(c, rect(cx - ww * 0.27f, ky0, cx + ww * 0.35f, y1 + 5));
-            set_fill(c, shade(0xff26272b, 0xff111113, travel));
+            // A drawn sharp from above: its shadow on the whites, its foot, and its top face, narrower
+            // than the foot, with the sloped front below it. Going down, the shadow shortens and the
+            // top darkens and reaches further over the front.
+            CGContextSetRGBFillColor(c, 0, 0, 0, 0.40f - 0.30f * travel);
+            CGContextFillRect(c, rect(cx - ww * 0.26f, ky0, cx + ww * (0.40f - 0.09f * travel), y1 + 9 - 8 * travel));
+            set_fill(c, shade(0xff4a4b53, 0xff1d1e21, travel));  // the sides and the front catch the light
             CGContextFillRect(c, rect(cx - ww * 0.3f, ky0 - 4, cx + ww * 0.3f, y1));
+            set_fill(c, shade(0xff1d1e22, 0xff0d0d0f, travel));
+            CGContextFillRect(c, rect(cx - ww * 0.3f + 3, ky0 - 4, cx + ww * 0.3f - 3, y1 - 18 + 12 * travel));
         }
         // The keys run in under the panel's edge, which shades their far ends.
         CGContextSetRGBFillColor(c, 0, 0, 0, 0.13f);
@@ -1845,7 +1857,7 @@ struct Canvas {
     art->bottom_shown = bottom_on();
     art->build_paths();
     if (getenv("OB12_PANEL_PREFS")) art->prefs_open = true;  // study: a picture of the preferences page
-    if (const char* n = getenv("OB12_PANEL_SHOT_NOTE")) { art->kb_note = atoi(n) & 127; art->kb_travel[art->kb_note] = 1; }  // study: this note shown as held
+    if (const char* n = getenv("OB12_PANEL_SHOT_NOTE")) { art->kb_note = atoi(n) & 127; art->kb_travel[art->kb_note] = 1; art->kb_frozen = true; }  // study: this note shown as held
     int w = load_width();
     int h = (int)lroundf(w / art->aspect());
     self = [super initWithFrame:NSMakeRect(0, 0, w, h + strip_height)];

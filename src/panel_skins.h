@@ -1,6 +1,7 @@
 // The colours of the display and the lamps, shared by the panels of every platform.
 // 0 is the unit as built: the blue-white LCD with blue-violet dots and red lamps. The others are an
-// OLED module fitted in its place, lit dots on black, with the lamps in the same colour. A user
+// OLED module fitted in its place, lit dots on black, with the lamps in the same colour. The last is
+// a yellow-green backlit LCD with dark dots, as many units of the time had, with the unit's red lamps. A user
 // setting from the panel menu (display_skin.txt in the user folder), not something the firmware knows.
 #pragma once
 
@@ -16,6 +17,7 @@ constexpr PanelSkin panel_skins[] = {
     {"OLED amber", {0x00, 0x00, 0x00}, {0x0b, 0x07, 0x02}, {0xff, 0xae, 0x1c}, {1.f, 0.62f, 0.05f}, {1.f, 0.68f, 0.11f}, {1.f, 0.9f, 0.66f}},
     {"OLED red", {0x00, 0x00, 0x00}, {0x0b, 0x03, 0x02}, {0xff, 0x34, 0x24}, {1.f, 0.15f, 0.08f}, {1.f, 0.16f, 0.1f}, {1.f, 0.75f, 0.6f}},
     {"OLED white", {0x00, 0x00, 0x00}, {0x07, 0x08, 0x0a}, {0xf2, 0xf5, 0xff}, {0.85f, 0.9f, 1.f}, {0.95f, 0.96f, 1.f}, {1.f, 1.f, 1.f}},
+    {"LCD green", {0xa3, 0xd3, 0x6b}, {0x95, 0xc2, 0x63}, {0x16, 0x24, 0x18}, {1.f, 0.15f, 0.08f}, {1.f, 0.16f, 0.1f}, {1.f, 0.75f, 0.6f}},
 };
 constexpr int panel_skin_count = sizeof panel_skins / sizeof panel_skins[0];
 

@@ -317,7 +317,7 @@ private:
     void request_width(int width) {
         ViewRect r{0, 0, width, (int)std::lround(width / view.aspect()) + view.extra_height()};
         if (!frame || frame->resizeView(this, &r) != kResultOk) return;
-        if (size.getWidth() != width) onSize(&r);  // not every host calls back
+        if (size.getWidth() != width || size.getHeight() != r.getHeight()) onSize(&r);  // not every host calls back
     }
 
     std::atomic<uint32> refs{1};

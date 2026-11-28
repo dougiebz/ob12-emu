@@ -81,47 +81,70 @@ static void test_editor() {
     gui->create(plugin, CLAP_WINDOW_API_WIN32, false);
     gui->get_size(plugin, &w, &h);
     printf("reopens at %u x %u, %d requests, %d hint changes\n", w, h, requests, hint_changes);
-    // A host that takes the size for logical units on a scaled display: its window is that many
-    // times too large. The plug-in has to see it and ask for the window that fits the panel.
-    gui->create(plugin, CLAP_WINDOW_API_WIN32, false);
-    gui->get_size(plugin, &w, &h);
-    DestroyWindow(parent);
-    parent = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 100, 100, nullptr, nullptr, nullptr, nullptr);
-    host_units = GetDpiForWindow(parent) / 96.0;
-    if (host_units > 1) {
-        SetWindowPos(parent, nullptr, 0, 0, (int)std::lround(w * host_units), (int)std::lround(h * host_units), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-        window.win32 = parent;
-        calls_back = true;
-        int before = requests;
-        gui->set_parent(plugin, &window);
-        gui->show(plugin);
-        RECT rc, prc;
-        GetClientRect(FindWindowExW(parent, nullptr, nullptr, nullptr), &rc);
-        GetClientRect(parent, &prc);
-        uint32_t lw = 0, lh = 0;
-        gui->get_size(plugin, &lw, &lh);
-        printf("logical host at %.2f: opened %u x %u, panel %ld x %ld in a window of %ld x %ld, size now reported %u x %u, %d requests\n", host_units, w, h, rc.right, rc.bottom, prc.right, prc.bottom, lw, lh, requests - before);
-        // The same host, limiting its window to half the width asked for and saying so.
-        gui->destroy(plugin);
-        gui->create(plugin, CLAP_WINDOW_API_WIN32, false);
-        gui->get_size(plugin, &w, &h);
-        uint32_t limit_w = w / 2, limit_h = h / 2;
-        SetWindowPos(parent, nullptr, 0, 0, (int)std::lround(limit_w * host_units), (int)std::lround(limit_h * host_units), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-        gui->set_parent(plugin, &window);
-        gui->show(plugin);
-        gui->set_size(plugin, limit_w, limit_h);
-        GetClientRect(FindWindowExW(parent, nullptr, nullptr, nullptr), &rc);
-        GetClientRect(parent, &prc);
-        gui->get_size(plugin, &lw, &lh);
-        printf("logical host limiting the window to %u x %u: panel %ld x %ld in a window of %ld x %ld, size now reported %u x %u\n", limit_w, limit_h, rc.right, rc.bottom, prc.right, prc.bottom, lw, lh);
-    } else puts("logical host: the display is at 100%, not tested");
-    host_units = 1;
     gui->destroy(plugin);
     DestroyWindow(parent);
     parent = nullptr;
 }
 
-int main(int, char** argv) {
+static void pump(int ms) {
+    DWORD until = GetTickCount() + ms;
+    MSG m;
+    while (GetTickCount() < until) {
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+        Sleep(10);
+    }
+}
+
+// A host that takes the editor's size for logical units on a scaled display, and sizes its window
+// after its calls (a JUCE host with its own CLAP hosting does both): the window comes out that many
+// times too large. The plug-in has to see it and make panel and window agree. Run in a process of
+// its own (clap_smoke <file> logical): the plug-in remembers what kind of host a process is.
+static void test_logical_host() {
+    gui = (const clap_plugin_gui_t*)plugin->get_extension(plugin, CLAP_EXT_GUI);
+    parent = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 100, 100, nullptr, nullptr, nullptr, nullptr);
+    host_units = GetDpiForWindow(parent) / 96.0;
+    if (host_units <= 1) { puts("logical host: the display is at 100%, not tested"); return; }
+    clap_window_t window{};
+    window.api = CLAP_WINDOW_API_WIN32;
+    window.win32 = parent;
+    auto report = [&](const char* what) {
+        RECT rc, prc;
+        GetClientRect(FindWindowExW(parent, nullptr, nullptr, nullptr), &rc);
+        GetClientRect(parent, &prc);
+        uint32_t lw = 0, lh = 0;
+        gui->get_size(plugin, &lw, &lh);
+        printf("logical host at %.2f, %s: panel %ld x %ld in a window of %ld x %ld, size reported %u x %u, %d requests\n", host_units, what, rc.right, rc.bottom, prc.right, prc.bottom, lw, lh, requests);
+    };
+    auto size_window = [&](uint32_t w, uint32_t h) { SetWindowPos(parent, nullptr, 0, 0, (int)std::lround(w * host_units), (int)std::lround(h * host_units), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE); };
+    uint32_t w = 0, h = 0;
+    // The host limits its window to half the width asked for, says so, and only then sizes the window.
+    gui->create(plugin, CLAP_WINDOW_API_WIN32, false);
+    gui->get_size(plugin, &w, &h);
+    printf("opened at %u x %u\n", w, h);
+    gui->set_parent(plugin, &window);
+    gui->show(plugin);
+    gui->set_size(plugin, w / 2, h / 2);
+    size_window(w / 2, h / 2);
+    pump(700);
+    report("window limited to half");
+    // A size from the panel's menu, then the editor closed and opened again.
+    SendMessageW(FindWindowExW(parent, nullptr, nullptr, nullptr), WM_COMMAND, 1000 + 50, 0);
+    pump(300);
+    report("50% from the menu");
+    gui->destroy(plugin);
+    gui->create(plugin, CLAP_WINDOW_API_WIN32, false);
+    gui->get_size(plugin, &w, &h);
+    size_window(w, h);
+    gui->set_parent(plugin, &window);
+    gui->show(plugin);
+    pump(300);
+    report("opened again");
+    gui->destroy(plugin);
+    DestroyWindow(parent);
+    parent = nullptr;
+}
+
+int main(int argc, char** argv) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     char temp[MAX_PATH];
     GetTempPathA(MAX_PATH, temp);
@@ -185,7 +208,8 @@ int main(int, char** argv) {
         }
     }
     printf("first sound at %.2f s; rms %.4f over %ld frames, %ld of %ld blocks empty\n", first_sound, sqrt(sum / frames), frames, zero_blocks, blocks);
-    test_editor();
+    if (argc > 2 && !strcmp(argv[2], "logical")) test_logical_host();
+    else test_editor();
     plugin->stop_processing(plugin);
     plugin->deactivate(plugin);
     plugin->destroy(plugin);

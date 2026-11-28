@@ -32,6 +32,10 @@ const clap_plugin_descriptor_t descriptor = {
     features,
 };
 
+// How this process's host counts an editor's size: 0 not known yet, 1 in pixels (as CLAP has it on
+// Windows), above 1 in logical units of that many pixels.
+double seen_host_scale = 0;
+
 struct Plugin {
     clap_plugin_t clap{};
     const clap_host_t* host = nullptr;
@@ -42,6 +46,9 @@ struct Plugin {
     uint32_t width = PanelView::base_width, height = 400;  // pixels, as CLAP has them on Windows
     HWND parent = nullptr;
     double host_scale = 1;  // above 1: the host counts in logical units, this many pixels each
+    bool host_set_size = false;  // the size in force came from the host, not from the panel or the opening
+    UINT_PTR units_timer = 0;
+    int units_tries = 0;
     double rate = 48000;
     std::atomic<bool> offline{false};
     std::vector<float> scratch[2];  // for a host that hands over 64 bit buffers only
@@ -61,18 +68,49 @@ struct Plugin {
     uint32_t from_host(uint32_t units) const { return (uint32_t)std::lround(units * host_scale); }
 
     // A host on a scaled display that takes the editor's size for logical units makes the window that
-    // many times too large and leaves the panel in its corner. It shows once the parent is there: its
-    // client area is the size asked for times the display's scale. From then on sizes are converted
-    // both ways. Seen at the opening, the host is asked for the window that fits the panel as it is;
-    // seen after the host set a size (it limited the window to the screen), the panel fills that window.
-    void check_host_units(bool fill = false) {
-        if (!view || !parent || host_scale != 1) return;
+    // many times too large and leaves the panel in its corner. It shows in the parent's client area:
+    // the size in force times the display's scale, where a host counting in pixels has that size
+    // itself. Such a host sizes its window after its calls, so a short timer looks. Once seen, sizes
+    // are converted both ways, for this editor and the next ones. A size the host had set is taken
+    // for its units and the panel fills the window; otherwise the host is asked for the window that
+    // fits the panel as it is.
+    void check_host_units() {
+        if (!view || !parent || seen_host_scale != 0) return;
         double scale = GetDpiForWindow(parent) / 96.0;
         RECT rc;
-        if (scale <= 1 || !GetClientRect(parent, &rc) || std::abs(rc.right - std::lround(width * scale)) > 2) return;
-        host_scale = scale;
-        if (fill) set_size(from_host(width), from_host(height));
+        if (scale <= 1) seen_host_scale = 1;  // nothing to tell apart on this display
+        else if (!GetClientRect(parent, &rc)) return;
+        else if (std::abs(rc.right - (long)width) <= 2) seen_host_scale = 1;
+        else if (std::abs(rc.right - std::lround(width * scale)) <= 2) seen_host_scale = scale;
+        else return;  // the window is not settled yet
+        stop_units_timer();
+        if (seen_host_scale == 1) return;
+        host_scale = seen_host_scale;
+        if (host_set_size) set_size(from_host(width), from_host(height));
         else if (host_gui) host_gui->request_resize(host, to_host(width), to_host(height));
+    }
+    static std::vector<Plugin*>& watching() { static std::vector<Plugin*> list; return list; }
+    static void CALLBACK units_tick(HWND, UINT, UINT_PTR id, DWORD) {
+        for (Plugin* p : watching()) {
+            if (p->units_timer != id) continue;
+            if (++p->units_tries > 150) p->stop_units_timer();  // half a minute: leave it
+            else p->check_host_units();
+            return;
+        }
+        KillTimer(nullptr, id);
+    }
+    void start_units_timer() {
+        if (units_timer || seen_host_scale != 0) return;
+        units_tries = 0;
+        units_timer = SetTimer(nullptr, 0, 200, units_tick);
+        if (units_timer) watching().push_back(this);
+    }
+    void stop_units_timer() {
+        if (!units_timer) return;
+        KillTimer(nullptr, units_timer);
+        units_timer = 0;
+        auto& list = watching();
+        list.erase(std::remove(list.begin(), list.end(), this), list.end());
     }
 
     void set_size(uint32_t w, uint32_t h) {
@@ -87,6 +125,7 @@ struct Plugin {
     void request_width(int w) {
         uint32_t h = height_for((uint32_t)w);
         if (!host_gui) return;
+        host_set_size = false;
         host_gui->resize_hints_changed(host);
         if (!host_gui->request_resize(host, to_host((uint32_t)w), to_host(h))) return;
         if (view && (width != (uint32_t)w || height != h)) set_size((uint32_t)w, h);  // not every host calls back
@@ -110,6 +149,7 @@ bool plugin_init(const clap_plugin_t* plugin) {
 }
 void plugin_destroy(const clap_plugin_t* plugin) {
     Plugin* p = &self(plugin);
+    p->stop_units_timer();
     p->view.reset();
     p->instrument.reset();
     delete p;
@@ -226,14 +266,16 @@ bool gui_create(const clap_plugin_t* plugin, const char* api, bool is_floating) 
     p.view.reset(new PanelView(*inst->engine, rom_folder() + "\\panel.ob12p"));
     p.width = (uint32_t)load_editor_width();
     p.height = p.height_for(p.width);
+    p.host_scale = seen_host_scale > 1 ? seen_host_scale : 1;
+    p.host_set_size = false;
     p.view->on_width_request([&p](int w) { p.request_width(w); });
     return true;
 }
 void gui_destroy(const clap_plugin_t* plugin) {
     Plugin& p = self(plugin);
+    p.stop_units_timer();
     p.view.reset();
     p.parent = nullptr;
-    p.host_scale = 1;
 }
 bool gui_set_scale(const clap_plugin_t*, double) { return false; }  // sizes are pixels; the user picks the size
 bool gui_get_size(const clap_plugin_t* plugin, uint32_t* width, uint32_t* height) {
@@ -266,7 +308,8 @@ bool gui_set_size(const clap_plugin_t* plugin, uint32_t width, uint32_t height) 
     Plugin& p = self(plugin);
     if (!p.view) return false;
     p.set_size(p.from_host(width), p.from_host(height));
-    p.check_host_units(true);
+    p.host_set_size = true;
+    p.check_host_units();
     return true;
 }
 bool gui_set_parent(const clap_plugin_t* plugin, const clap_window_t* window) {
@@ -275,6 +318,7 @@ bool gui_set_parent(const clap_plugin_t* plugin, const clap_window_t* window) {
     if (!p.view->attach(window->win32)) return false;
     p.parent = (HWND)window->win32;
     p.view->resize((int)p.width, (int)p.height);
+    p.start_units_timer();
     p.check_host_units();
     return true;
 }

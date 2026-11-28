@@ -15,11 +15,12 @@ static const clap_plugin_gui_t* gui = nullptr;
 static bool calls_back = true;
 static int requests = 0, hint_changes = 0;
 static HWND parent = nullptr;
+static double host_units = 1;  // above 1: this host counts in logical units, as some do on a scaled display
 
 static void gui_hints_changed(const clap_host_t*) { hint_changes++; }
 static bool gui_request_resize(const clap_host_t*, uint32_t width, uint32_t height) {
     requests++;
-    if (parent) SetWindowPos(parent, nullptr, 0, 0, (int)width, (int)height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    if (parent) SetWindowPos(parent, nullptr, 0, 0, (int)std::lround(width * host_units), (int)std::lround(height * host_units), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     if (calls_back) gui->set_size(plugin, width, height);
     return true;
 }
@@ -80,12 +81,48 @@ static void test_editor() {
     gui->create(plugin, CLAP_WINDOW_API_WIN32, false);
     gui->get_size(plugin, &w, &h);
     printf("reopens at %u x %u, %d requests, %d hint changes\n", w, h, requests, hint_changes);
+    // A host that takes the size for logical units on a scaled display: its window is that many
+    // times too large. The plug-in has to see it and ask for the window that fits the panel.
+    gui->create(plugin, CLAP_WINDOW_API_WIN32, false);
+    gui->get_size(plugin, &w, &h);
+    DestroyWindow(parent);
+    parent = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 100, 100, nullptr, nullptr, nullptr, nullptr);
+    host_units = GetDpiForWindow(parent) / 96.0;
+    if (host_units > 1) {
+        SetWindowPos(parent, nullptr, 0, 0, (int)std::lround(w * host_units), (int)std::lround(h * host_units), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        window.win32 = parent;
+        calls_back = true;
+        int before = requests;
+        gui->set_parent(plugin, &window);
+        gui->show(plugin);
+        RECT rc, prc;
+        GetClientRect(FindWindowExW(parent, nullptr, nullptr, nullptr), &rc);
+        GetClientRect(parent, &prc);
+        uint32_t lw = 0, lh = 0;
+        gui->get_size(plugin, &lw, &lh);
+        printf("logical host at %.2f: opened %u x %u, panel %ld x %ld in a window of %ld x %ld, size now reported %u x %u, %d requests\n", host_units, w, h, rc.right, rc.bottom, prc.right, prc.bottom, lw, lh, requests - before);
+        // The same host, limiting its window to half the width asked for and saying so.
+        gui->destroy(plugin);
+        gui->create(plugin, CLAP_WINDOW_API_WIN32, false);
+        gui->get_size(plugin, &w, &h);
+        uint32_t limit_w = w / 2, limit_h = h / 2;
+        SetWindowPos(parent, nullptr, 0, 0, (int)std::lround(limit_w * host_units), (int)std::lround(limit_h * host_units), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        gui->set_parent(plugin, &window);
+        gui->show(plugin);
+        gui->set_size(plugin, limit_w, limit_h);
+        GetClientRect(FindWindowExW(parent, nullptr, nullptr, nullptr), &rc);
+        GetClientRect(parent, &prc);
+        gui->get_size(plugin, &lw, &lh);
+        printf("logical host limiting the window to %u x %u: panel %ld x %ld in a window of %ld x %ld, size now reported %u x %u\n", limit_w, limit_h, rc.right, rc.bottom, prc.right, prc.bottom, lw, lh);
+    } else puts("logical host: the display is at 100%, not tested");
+    host_units = 1;
     gui->destroy(plugin);
     DestroyWindow(parent);
     parent = nullptr;
 }
 
 int main(int, char** argv) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     char temp[MAX_PATH];
     GetTempPathA(MAX_PATH, temp);
     SetEnvironmentVariableA("LOCALAPPDATA", temp);  // keep the user's saved size out of this

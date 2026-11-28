@@ -878,21 +878,7 @@ struct PanelView::Impl {
         wchar_t gain_text[48];
         swprintf(gain_text, 48, L"Output gain (now %ls%d dB)", now_db ? L"+" : L"", now_db);
         AppendMenuW(menu, MF_POPUP, (UINT_PTR)gain, gain_text);
-        HMENU skins = CreatePopupMenu();
-        for (int i = 0; i < panel_skin_count; i++) {
-            wchar_t text[32];
-            swprintf(text, 32, L"%hs", panel_skins[i].name);
-            AppendMenuW(skins, MF_STRING | (i == current_skin() ? MF_CHECKED : 0), skin_command + i, text);
-        }
-        AppendMenuW(menu, MF_POPUP, (UINT_PTR)skins, L"Display and lamps");
-        HMENU colours = CreatePopupMenu();
-        for (int i = 0; i < panel_colour_count; i++) {
-            wchar_t text[32];
-            swprintf(text, 32, L"%hs", panel_colour_sets[i].name);
-            AppendMenuW(colours, MF_STRING | (i == current_colours() ? MF_CHECKED : 0), colours_command + i, text);
-        }
-        if (photo_available) AppendMenuW(colours, MF_STRING | (current_colours() == panel_colour_count ? MF_CHECKED : 0), colours_command + panel_colour_count, L"Photo");
-        AppendMenuW(menu, MF_POPUP, (UINT_PTR)colours, L"Panel");
+        // The panel and the display are chosen on the preferences page, not here.
         if (width_request) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         if (width_request) for (int percent : scale_percents) {
             wchar_t text[16];

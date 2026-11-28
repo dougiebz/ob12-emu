@@ -106,7 +106,7 @@ int current_colours() {
     if (i < 0) {
         i = 0;
         if (FILE* f = fopen(colours_file().c_str(), "r")) { if (fscanf(f, "%d", &i) != 1) i = 0; fclose(f); }
-        if (i < 0 || i >= panel_colour_count) i = 0;
+        if (i < 0 || i > panel_colour_count) i = 0;  // panel_colour_count itself: the photo skin
         colours_index = i;
     }
     return i;
@@ -115,7 +115,36 @@ void write_colours(int i) {
     colours_index = i;
     if (FILE* f = fopen(colours_file().c_str(), "w")) { fprintf(f, "%d\n", i); fclose(f); }
 }
-const PanelColours& panel_now() { return panel_colour_sets[current_colours()]; }
+// The photo skin: images in a folder named skin beside the rom folder, or in the user's
+// ~/Library/Application Support/OB12 (surface.png, knob.png, slider_cap.png, key.png,
+// data_wheel.png; optional key_white.png, key_white_down.png, key_black.png, key_black_down.png).
+// The panel offers it only when they are there; it keeps the unit's own colours for the print,
+// which stays the vector art.
+std::atomic<bool> photo_available{false};
+bool photo_on() { return photo_available && current_colours() == panel_colour_count; }
+// The keyboard section: the part of the unit below the panel, with the two wheels, the ribbon and
+// the 49 keys. Off as the panel was; a user setting (keyboard_section.txt). bottom_h is its height in
+// frame units, under the panel's 687.
+constexpr float bottom_h = 440;
+std::atomic<int> bottom_index{-1};
+std::string bottom_file() { return ob12mac::support_folder(true) + "/keyboard_section.txt"; }
+bool bottom_on() {
+    int i = bottom_index.load();
+    if (i < 0) {
+        i = 0;
+        if (FILE* f = fopen(bottom_file().c_str(), "r")) { if (fscanf(f, "%d", &i) != 1) i = 0; fclose(f); }
+        i = i ? 1 : 0;
+        bottom_index = i;
+    }
+    return i != 0;
+}
+void write_bottom(bool on) {
+    bottom_index = on ? 1 : 0;
+    if (FILE* f = fopen(bottom_file().c_str(), "w")) { fprintf(f, "%d\n", on ? 1 : 0); fclose(f); }
+}
+float tall() { return bottom_on() ? 1 + bottom_h / panel_frame_h : 1; }  // the view's height in panels
+
+const PanelColours& panel_now() { return panel_colour_sets[current_colours() < panel_colour_count ? current_colours() : 0]; }
 
 std::string width_file() { return ob12mac::support_folder(true) + "/editor_width.txt"; }
 int load_width() {
@@ -169,6 +198,71 @@ void draw_upright_image(CGContextRef c, CGImageRef image, CGRect r) {
     CGContextRestoreGState(c);
 }
 
+// The same with an opacity: a key between its two pictures.
+void draw_image_in(CGContextRef c, CGImageRef image, CGRect r, float alpha) {
+    CGContextSaveGState(c);
+    CGContextSetAlpha(c, alpha);
+    draw_upright_image(c, image, r);
+    CGContextRestoreGState(c);
+}
+
+// An image centred on a point of the flipped view, turned clockwise by angle_deg.
+void draw_sprite(CGContextRef c, CGImageRef image, float cx, float cy, float w, float h, float angle_deg) {
+    CGContextSaveGState(c);
+    CGContextTranslateCTM(c, cx, cy);
+    if (angle_deg != 0) CGContextRotateCTM(c, angle_deg * (float)M_PI / 180);
+    CGContextScaleCTM(c, 1, -1);
+    CGContextDrawImage(c, CGRectMake(-w / 2, -h / 2, w, h), image);
+    CGContextRestoreGState(c);
+}
+
+// A PNG of the photo skin (null: not there).
+CGImageRef load_png(const std::string& path) {
+    id rep = [NSImageRep imageRepWithContentsOfFile:[NSString stringWithUTF8String:path.c_str()]];
+    if (![rep isKindOfClass:[NSBitmapImageRep class]]) return nullptr;
+    CGImageRef image = [(NSBitmapImageRep*)rep CGImage];
+    return image ? CGImageRetain(image) : nullptr;
+}
+
+void fill_round(CGContextRef c, CGRect r, float radius) {
+    radius = std::max(0.f, std::min(radius, (float)std::min(r.size.width, r.size.height) / 2));
+    CGPathRef path = CGPathCreateWithRoundedRect(r, radius, radius, nullptr);
+    CGContextAddPath(c, path);
+    CGContextFillPath(c);
+    CGPathRelease(path);
+}
+void stroke_round(CGContextRef c, CGRect r, float radius) {
+    radius = std::max(0.f, std::min(radius, (float)std::min(r.size.width, r.size.height) / 2));
+    CGPathRef path = CGPathCreateWithRoundedRect(r, radius, radius, nullptr);
+    CGContextAddPath(c, path);
+    CGContextStrokePath(c);
+    CGPathRelease(path);
+}
+
+// Text into a Core Graphics context whose y runs down, while this lives.
+struct TextScope {
+    explicit TextScope(CGContextRef c) {
+        [NSGraphicsContext saveGraphicsState];
+        [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithCGContext:c flipped:YES]];
+    }
+    ~TextScope() { [NSGraphicsContext restoreGraphicsState]; }
+};
+NSColor* ns_colour(uint32_t argb) {
+    return [NSColor colorWithSRGBRed:((argb >> 16) & 255) / 255.0 green:((argb >> 8) & 255) / 255.0 blue:(argb & 255) / 255.0 alpha:(argb >> 24) / 255.0];
+}
+NSFont* bold_font(float size, bool narrow) {
+    NSFont* font = narrow ? [NSFont fontWithName:@"ArialNarrow-Bold" size:size] : nil;
+    return font ?: [NSFont fontWithName:@"Arial-BoldMT" size:size] ?: [NSFont boldSystemFontOfSize:size];
+}
+void text_centred(NSFont* font, NSColor* colour, NSString* str, float cx, float cy) {
+    NSDictionary* attrs = @{NSFontAttributeName: font, NSForegroundColorAttributeName: colour};
+    NSSize size = [str sizeWithAttributes:attrs];
+    [str drawAtPoint:NSMakePoint(cx - size.width / 2, cy - size.height / 2) withAttributes:attrs];
+}
+void text_from(NSFont* font, NSColor* colour, NSString* str, float x, float y) {
+    [str drawAtPoint:NSMakePoint(x, y) withAttributes:@{NSFontAttributeName: font, NSForegroundColorAttributeName: colour}];
+}
+
 }  // namespace
 
 // The art and its state: panel_view.cpp's Impl without Direct2D.
@@ -190,6 +284,13 @@ struct PanelArt {
     bool lcd_have = false;  // lcd_shown holds a real frame (the magnifier draws from it)
     bool lcd_pending = false;  // lcd_shown changed since the LCD bitmap was made
     uint8_t leds_shown[16] = {};
+    // The photo skin's images, loaded when it is first chosen.
+    std::string skin_folder;
+    CGImageRef photo_surface = nullptr, photo_knob = nullptr, photo_cap = nullptr, photo_key = nullptr, photo_wheel = nullptr;
+    CGImageRef photo_kb[4] = {};  // optional: white and black keys, at rest and pressed
+    bool photo_loaded = false;
+    bool photo_shown = false;  // the art layer was made for the photo skin
+    bool photo_state = false, bottom_shown = false;  // the settings the view was last laid out for
 
     // Asked by the clock, so that only what changed is redrawn.
     bool poll_lcd() {
@@ -210,7 +311,9 @@ struct PanelArt {
         for (const PanelLed& led : panel_leds) {
             if ((now[led.latch] >> led.bit & 1) == (leds_shown[led.latch] >> led.bit & 1)) continue;
             float r = (led.lamp ? 5.6f : 3.1f) * 1.6f * s + 3;
-            area = CGRectUnion(area, CGRectMake(left() + led.x * s - r, led.y * s - r, 2 * r, 2 * r));
+            float lx = led.x, ly = led.y;
+            spot(lx, ly);
+            area = CGRectUnion(area, CGRectMake(left() + lx * s - r, ly * s - r, 2 * r, 2 * r));
         }
         memcpy(leds_shown, now, sizeof now);
         return area;
@@ -230,6 +333,8 @@ struct PanelArt {
         if (lcd_image) CGImageRelease(lcd_image);
         if (art_layer) CGLayerRelease(art_layer);
         forget_zoom_layer();
+        for (CGImageRef image : {photo_surface, photo_knob, photo_cap, photo_key, photo_wheel, photo_kb[0], photo_kb[1], photo_kb[2], photo_kb[3]})
+            if (image) CGImageRelease(image);
     }
 
     void load(const std::string& path) {
@@ -535,21 +640,513 @@ struct PanelArt {
         }
     }
 
-    float art_scale() const { return std::min(width / (art_w * (1 + panel_c_w / panel_frame_w)), height / art_h); }
+    // Panel C has its column only without the keyboard section; with it, it sits left of the keys.
+    float col_w() const { return bottom_on() ? 0 : panel_c_w; }
+    float art_scale() const { return std::min(width / (art_w * (1 + col_w() / panel_frame_w)), height / (art_h * tall())); }
     float sx() const { return art_scale() * art_w / panel_frame_w; }
-    float left() const { return roundf(panel_c_w * sx()); }
-    float aspect() const { return art_w * (1 + panel_c_w / panel_frame_w) / art_h; }
+    float left() const { return roundf(col_w() * sx()); }
+    float aspect() const { return art_w * (1 + col_w() / panel_frame_w) / (art_h * tall()); }
+
+    // What changed in the user's choices since the view was laid out: 1 the panel's colours or the
+    // photo skin, 2 the keyboard section (the view then changes its height). Asked by the clock.
+    int settings_changed() {
+        int changed = 0;
+        if (colours_shown != current_colours() || photo_state != photo_on()) { photo_state = photo_on(); recolour(); changed |= 1; }
+        if (bottom_shown != bottom_on()) { bottom_shown = bottom_on(); changed |= 2; }
+        if (changed) { art_backing = 0; forget_zoom_layer(); }
+        return changed;
+    }
+
+    // ---------------------------------------------------------------- the photo skin
+    void find_skin() {
+        std::string rom = ob12mac::rom_folder();
+        size_t cut = rom.find_last_of('/');
+        std::string places[2] = {cut == std::string::npos ? std::string() : rom.substr(0, cut) + "/skin", ob12mac::support_folder(false) + "/skin"};
+        for (const std::string& folder : places) {
+            if (folder.empty()) continue;
+            bool all = true;
+            for (const char* name : {"surface.png", "knob.png", "slider_cap.png", "key.png", "data_wheel.png"})
+                all = all && access((folder + "/" + name).c_str(), R_OK) == 0;
+            if (!all) continue;
+            skin_folder = folder;
+            photo_available = true;
+            return;
+        }
+    }
+
+    // The images are loaded once. One missing: the vector panel is drawn instead.
+    bool photo_ready() {
+        if (!photo_on()) return false;
+        if (!photo_loaded) {
+            photo_loaded = true;
+            photo_surface = load_png(skin_folder + "/surface.png");
+            photo_knob = load_png(skin_folder + "/knob.png");
+            photo_cap = load_png(skin_folder + "/slider_cap.png");
+            photo_key = load_png(skin_folder + "/key.png");
+            photo_wheel = load_png(skin_folder + "/data_wheel.png");
+            photo_kb[0] = load_png(skin_folder + "/key_white.png");
+            photo_kb[1] = load_png(skin_folder + "/key_white_down.png");
+            photo_kb[2] = load_png(skin_folder + "/key_black.png");
+            photo_kb[3] = load_png(skin_folder + "/key_black_down.png");
+        }
+        return photo_surface && photo_knob && photo_cap && photo_key && photo_wheel;
+    }
+
+    // The surface, tiled over an area. A tile covers 1400 frame units, so its grain keeps its size
+    // against the controls; the tiles start at x = ox, y = 0 and are laid on whole device pixels.
+    void fill_surface(CGContextRef c, CGRect area, float ox, float backing) {
+        const float k = 1400 * sx();
+        if (!photo_surface || k < 8 || backing <= 0) return;
+        CGContextSaveGState(c);
+        CGContextClipToRect(c, area);
+        auto edge = [&](int i) { return roundf(i * k * backing) / backing; };
+        int i0 = (int)floorf(((float)CGRectGetMinX(area) - ox) / k) - 1, i1 = (int)floorf(((float)CGRectGetMaxX(area) - ox) / k) + 1;
+        int j0 = (int)floorf((float)CGRectGetMinY(area) / k) - 1, j1 = (int)floorf((float)CGRectGetMaxY(area) / k) + 1;
+        for (int j = j0; j <= j1; j++)
+            for (int i = i0; i <= i1; i++) {
+                CGRect tile = CGRectMake(ox + edge(i), edge(j), edge(i + 1) - edge(i) + 1 / backing, edge(j + 1) - edge(j) + 1 / backing);
+                if (CGRectIntersectsRect(tile, area)) draw_upright_image(c, photo_surface, tile);
+            }
+        CGContextRestoreGState(c);
+    }
+
+    // The photo skin's controls, in place of draw_moving: the vector bodies stay in the art below and
+    // each image covers its own. Frame units times s, after the left shift; seen as for draw_moving.
+    void draw_photo(CGContextRef c, CGRect seen, float backing) {
+        const float s = sx(), kf = art_w / panel_frame_w;  // art units a frame unit
+        auto in_view = [&](float cx, float cy, float w, float h) {
+            return CGRectIsInfinite(seen) || CGRectIntersectsRect(CGRectMake(cx - w, cy - h, 2 * w, 2 * h), seen);
+        };
+        auto shadow = [&](float cx, float cy, float w, float h, bool round) {
+            CGContextSetRGBFillColor(c, 0, 0, 0, 0.20f);
+            for (int pass = 0; pass < 2; pass++) {
+                float grow = pass ? 1.04f : 1.12f, drop = (pass ? 0.05f : 0.10f) * h;
+                CGRect r = CGRectMake(cx - w * grow / 2, cy - h * grow / 2 + drop, w * grow, h * grow);
+                if (round) CGContextFillEllipseInRect(c, r);
+                else fill_round(c, r, h * 0.2f);
+            }
+        };
+        CGContextSetInterpolationQuality(c, kCGInterpolationHigh);
+        int count = sizeof panel_pots / sizeof panel_pots[0];
+        // A slider's slot: the surface over the art's slot frame, then the slit, as draw_moving lays them.
+        for (int i = 0; i < count; i++) {
+            const PanelPot& p = panel_pots[i];
+            if (!p.slider || !in_view(p.x * s, (p.y + 18) * s, 26 * s, 70 * s)) continue;
+            float top = p.y - 44.6f, bottom = p.y + 81;
+            fill_surface(c, CGRectMake((p.x - 5.2f) * s, top * s, 10.4f * s, (bottom + 0.9f - top) * s), -left(), backing);
+            set_fill(c, 0xff0c0c0e);
+            CGContextFillRect(c, CGRectMake((p.x - 1.4f) * s, (p.y - 43.6f) * s, 2.8f * s, (bottom - 2.1f - (p.y - 43.6f)) * s));
+        }
+        const float key_w = 46 * s, key_h = key_w * CGImageGetHeight(photo_key) / CGImageGetWidth(photo_key);
+        for (const PanelKey& k : panel_keys) {
+            bool cursor = k.x > 1700 && k.x < 1800 && k.y > 490 && k.y < 580;  // the cursor pad keeps its own shapes
+            if (cursor) continue;
+            float kx = k.x, ky = k.y;
+            spot(kx, ky);
+            if (!in_view(kx * s, ky * s, key_w, key_h)) continue;
+            shadow(kx * s, ky * s, key_w, key_h, true);
+            draw_sprite(c, photo_key, kx * s, ky * s, key_w, key_h, 0);
+        }
+        for (int i = 0; i < count; i++) {
+            const PanelPot& p = panel_pots[i];
+            const Moving& m = moving[i];
+            float value = pot_value[i] / 255.f;
+            if (p.slider) {
+                if (!in_view(p.x * s, (p.y + 18) * s, 26 * s, 70 * s)) continue;
+                float travel = m.found ? m.travel / kf : 88;
+                float cy = (m.found ? (m.by0 + m.by1) / 2 / kf : p.y + 44) - value * travel;
+                float w = 34 * s, h = w * CGImageGetHeight(photo_cap) / CGImageGetWidth(photo_cap);
+                shadow(p.x * s, cy * s, w, h, false);
+                draw_sprite(c, photo_cap, p.x * s, cy * s, w, h, 0);
+            } else {
+                float r = (m.found && m.radius > 0 ? m.radius / kf : 27) * 1.16f * s;
+                if (!in_view(p.x * s, p.y * s, 2 * r, 2 * r)) continue;
+                float angle = m.found ? m.lo + value * (m.hi - m.lo) : -135 + value * 270;
+                shadow(p.x * s, p.y * s, 2 * r, 2 * r, true);
+                draw_sprite(c, photo_knob, p.x * s, p.y * s, 2 * r, 2 * r, angle);
+            }
+        }
+        float r = panel_dial_r * 1.04f * s;
+        if (in_view(panel_dial_x * s, panel_dial_y * s, 2 * r, 2 * r)) {
+            shadow(panel_dial_x * s, panel_dial_y * s, 2 * r, 2 * r, true);
+            draw_sprite(c, photo_wheel, panel_dial_x * s, panel_dial_y * s, 2 * r, 2 * r, dial_angle);
+        }
+        CGContextSetInterpolationQuality(c, kCGInterpolationDefault);
+    }
+
+    // Where a point of Panel C is. Its own coordinates are the column's (x below 0, y down the
+    // panel). With the keyboard section it is where the unit has it: the wheel mode box and the
+    // keyboard sense box right of the wheels, the ribbon's two keys under them. Each box keeps its
+    // order of rows, closed up: the rows' heights go through the tables below.
+    void spot(float& x, float& y) const {
+        if (x >= 0 || !bottom_on()) return;
+        static const float f1[] = {20, 38, 82, 96, 100, 111, 150, 230}, t1[] = {30, 46, 54, 56, 67, 67, 95, 112};  // the two lamps under their names
+        static const float f2[] = {250, 340, 372, 422, 440}, t2[] = {118, 140, 161, 182, 200};
+        static const float f3[] = {460, 560, 592, 667}, t3[] = {214, 238, 259, 275};
+        const float* f = f3;
+        const float* t = t3;
+        int n = 4;
+        if (y < 240) { f = f1; t = t1; n = 8; } else if (y < 450) { f = f2; t = t2; n = 5; }
+        float out = t[n - 1];
+        for (int i = 0; i + 1 < n; i++)
+            if (y <= f[i + 1]) { out = t[i] + (y - f[i]) * (t[i + 1] - t[i]) / (f[i + 1] - f[i]); break; }
+        y = panel_frame_h + out;
+        x = 316 + (x + 226) * (507 - 316) / 214;
+    }
+
+    // ---------------------------------------------------------------- the keyboard section
+    // Under the panel, as on the unit: pitch and modulation wheels, the ribbon (drawn only) and 49
+    // keys, C2 to C6. The keys and the wheels go to the Master's MIDI input on channel 1, as a
+    // keyboard on MIDI IN would. Frame units from the view's left edge; the panel ends at 687.
+    int kb_note = -1;         // the key held by the mouse, a MIDI note
+    float kb_travel[128] = {};  // how far down each key is drawn, 0 to 1: two frames of travel each way
+    int wheel_drag = 0;       // 1 pitch, 2 modulation
+    float pitch_pos = 0;      // -1 to 1, springs back
+    float mod_pos = 0;        // 0 to 1, stays
+    static constexpr float panel_h = 687;  // panel_frame_h, as a constant expression
+    static constexpr float kx0 = 578, kx1 = 2546, ky0 = panel_h + 8, ky1 = panel_h + 408;
+    static constexpr float wy0 = panel_h + 32, wy1 = panel_h + 198;
+    static constexpr float pitch_x = 112, mod_x = 202, wheel_w = 64;
+
+    static int white_note(int w) {
+        static const int step[7] = {0, 2, 4, 5, 7, 9, 11};
+        return 36 + (w / 7) * 12 + step[w % 7];
+    }
+    static bool sharp_after(int w) { int k = w % 7; return w < 28 && (k == 0 || k == 1 || k == 3 || k == 4 || k == 5); }
+
+    int note_at(float x, float y) const {
+        if (x < kx0 || x >= kx1 || y < ky0 || y > ky1) return -1;
+        const float ww = (kx1 - kx0) / 29;
+        if (y < ky0 + (ky1 - ky0) * 0.62f)
+            for (int w = 0; w < 28; w++)
+                if (sharp_after(w) && fabsf(x - (kx0 + (w + 1) * ww)) < ww * 0.3f) return white_note(w) + 1;
+        return white_note(std::min(28, (int)((x - kx0) / ww)));
+    }
+    void note(int n, bool on, int velocity) {
+        uint8_t bytes[3] = {(uint8_t)(on ? 0x90 : 0x80), (uint8_t)n, (uint8_t)velocity};
+        engine.midi(bytes, 3);
+    }
+    void send_wheels(int which) {
+        if (which == 1) {
+            int bend = std::max(0, std::min(16383, 8192 + (int)lroundf(pitch_pos * 8191)));
+            uint8_t bytes[3] = {0xE0, (uint8_t)(bend & 0x7f), (uint8_t)(bend >> 7)};
+            engine.midi(bytes, 3);
+        } else {
+            uint8_t bytes[3] = {0xB0, 1, (uint8_t)std::max(0, std::min(127, (int)lroundf(mod_pos * 127)))};
+            engine.midi(bytes, 3);
+        }
+    }
+    bool bottom_active() const { return kb_note >= 0 || wheel_drag; }
+    CGRect bottom_rect() const { float s = sx(); return CGRectMake(0, panel_frame_h * s - 2, width, bottom_h * s + 4); }
+    bool bottom_down(float x, float y) {  // frame units; false: not on the keyboard section
+        if (!bottom_on() || y < panel_frame_h) return false;
+        if (y >= wy0 - 10 && y <= wy1 + 10 && x >= pitch_x - 10 && x <= mod_x + wheel_w + 10) {
+            wheel_drag = x < (pitch_x + wheel_w + mod_x) / 2 ? 1 : 2;
+            bottom_move(x, y);
+            return true;
+        }
+        int n = note_at(x, y);
+        if (n >= 0) {
+            kb_note = n;
+            note(n, true, std::max(20, std::min(127, (int)(30 + 97 * (y - ky0) / (ky1 - ky0)))));  // lower on the key is louder
+        }
+        return true;
+    }
+    void bottom_move(float x, float y) {
+        if (wheel_drag) {
+            float at = std::max(0.f, std::min(1.f, (wy1 - y) / (wy1 - wy0)));
+            if (wheel_drag == 1) pitch_pos = at * 2 - 1; else mod_pos = at;
+            send_wheels(wheel_drag);
+        } else if (kb_note >= 0) {
+            int n = note_at(x, y);
+            if (n >= 0 && n != kb_note) { note(kb_note, false, 0); kb_note = n; note(n, true, 90); }  // a slide along the keys
+        }
+    }
+    void bottom_up() {
+        if (kb_note >= 0) note(kb_note, false, 0);
+        kb_note = -1;
+        if (wheel_drag == 1) { pitch_pos = 0; send_wheels(1); }
+        wheel_drag = 0;
+    }
+    // A key goes down and comes up over two frames, not at once. Asked by the clock; true: redraw.
+    bool step_keys() {
+        bool changed = false;
+        for (int n = 36; n <= 84; n++) {
+            float t = std::max(0.f, std::min(1.f, kb_travel[n] + (kb_note == n ? 0.5f : -0.5f)));
+            if (t != kb_travel[n]) { kb_travel[n] = t; changed = true; }
+        }
+        return changed;
+    }
+
+    void draw_bottom(CGContextRef c, CGRect visible) {
+        const float s = sx();
+        if (!CGRectIsInfinite(visible) && !CGRectIntersectsRect(visible, bottom_rect())) return;
+        // The ground is the art layer's: Panel C is drawn on it, right of the wheels.
+        auto rect = [&](float x0, float y0, float x1, float y1) { return CGRectMake(x0 * s, y0 * s, (x1 - x0) * s, (y1 - y0) * s); };
+        // The wheels in their wells, the ribbon.
+        for (int i = 0; i < 2; i++) {
+            float x = i ? mod_x : pitch_x, at = i ? mod_pos : (pitch_pos + 1) / 2;
+            set_fill(c, 0xff09090b);
+            fill_round(c, rect(x - 6, wy0 - 8, x + wheel_w + 6, wy1 + 8), 8 * s);
+            set_fill(c, 0xff232428);
+            fill_round(c, rect(x, wy0, x + wheel_w, wy1), 14 * s);
+            set_stroke(c, 0xff34363b);
+            CGContextSetLineWidth(c, 2 * s);
+            for (int k = 1; k < 12; k++) {  // the grip ribs move with the wheel
+                float y = wy0 + fmodf(k * (wy1 - wy0) / 12 + (0.5f - at) * 60 + 600, wy1 - wy0);
+                CGContextMoveToPoint(c, (x + 6) * s, y * s);
+                CGContextAddLineToPoint(c, (x + wheel_w - 6) * s, y * s);
+            }
+            CGContextStrokePath(c);
+            float y = wy1 - at * (wy1 - wy0);
+            set_fill(c, 0xffd6d6d4);
+            CGContextFillRect(c, rect(x + 8, y - 2.5f, x + wheel_w - 8, y + 2.5f));
+        }
+        set_fill(c, 0xff09090b);
+        fill_round(c, rect(120, panel_frame_h + 296, 507, panel_frame_h + 342), 4 * s);
+        {
+            TextScope scope(c);
+            NSFont* label = bold_font(13.5f * s, true);
+            NSColor* print = ns_colour(panel_now().print);
+            text_centred(label, print, @"PITCH", (pitch_x + wheel_w / 2) * s, (wy1 + 22) * s);
+            text_centred(label, print, @"MODULATION", (mod_x + wheel_w / 2) * s, (wy1 + 22) * s);
+        }
+        // The keys on their bed: whites, then the sharps over them.
+        const float ww = (kx1 - kx0) / 29;
+        set_fill(c, 0xff0b0b0d);
+        CGContextFillRect(c, rect(kx0 - 6, ky0 - 8, kx1 + 6, ky1));
+        // The keys overhang the case: under their front ends lies its dark front strip, in their shadow.
+        set_fill(c, 0xff3a3b40);
+        CGContextFillRect(c, rect(kx0 - 6, ky1 - 1, kx1 + 6, panel_h + bottom_h));
+        CGContextSetRGBFillColor(c, 0, 0, 0, 0.16f);
+        for (int i = 0; i < 5; i++) CGContextFillRect(c, rect(kx0 - 2, ky1 - 1, kx1 + 4, ky1 + 5 + i * 4.5f));
+        const bool photo_keys = photo_shown && photo_kb[0] && photo_kb[1] && photo_kb[2] && photo_kb[3];
+        // Between its two pictures a key is the one at rest with the pressed one faded over it.
+        auto key_image = [&](int up, float travel, CGRect box) {
+            if (travel < 1) draw_image_in(c, photo_kb[up], box, 1);
+            if (travel > 0) draw_image_in(c, photo_kb[up + 1], box, travel);
+        };
+        for (int w = 0; w < 29; w++) {
+            bool held = kb_note == white_note(w);
+            if (photo_keys) {
+                key_image(0, kb_travel[white_note(w)], rect(kx0 + w * ww + 0.8f, ky0, kx0 + (w + 1) * ww - 0.8f, ky1));
+                continue;
+            }
+            set_fill(c, held ? 0xffc9c6bc : 0xfff3f1e9);
+            fill_round(c, rect(kx0 + w * ww + 1.5f, ky0, kx0 + (w + 1) * ww - 1.5f, ky1), 4 * s);
+            CGContextSetRGBFillColor(c, 0, 0, 0, 0.10f);
+            CGContextFillRect(c, rect(kx0 + w * ww + 1.5f, ky1 - 22, kx0 + (w + 1) * ww - 1.5f, ky1 - 6));
+        }
+        for (int w = 0; w < 28; w++) {
+            if (!sharp_after(w)) continue;
+            float cx = kx0 + (w + 1) * ww, y1 = ky0 + (ky1 - ky0) * 0.62f;
+            bool held = kb_note == white_note(w) + 1;
+            if (photo_keys) {
+                float travel = kb_travel[white_note(w) + 1];
+                CGContextSetRGBFillColor(c, 0, 0, 0, 0.38f - 0.20f * travel);  // its shadow on the whites, to the right and below
+                fill_round(c, rect(cx - ww * 0.26f, ky0, cx + ww * 0.36f, y1 + 6), 3 * s);
+                key_image(2, travel, rect(cx - ww * 0.3f, ky0 - 4, cx + ww * 0.3f, y1));
+                continue;
+            }
+            set_fill(c, 0xff0d0d0f);
+            fill_round(c, rect(cx - ww * 0.3f, ky0 - 4, cx + ww * 0.3f, y1), 3 * s);
+            set_fill(c, held ? 0xff4a4b52 : 0xff2a2b30);
+            fill_round(c, rect(cx - ww * 0.22f, ky0 - 4, cx + ww * 0.22f, y1 - (held ? 6 : 14)), 3 * s);
+        }
+        // The keys run in under the panel's edge, which shades their far ends.
+        CGContextSetRGBFillColor(c, 0, 0, 0, 0.13f);
+        for (int i = 0; i < 5; i++) CGContextFillRect(c, rect(kx0 - 6, ky0 - 8, kx1 + 6, ky0 + 4 + i * 5.f));
+    }
+
+    // ---------------------------------------------------------------- the preferences page
+    // The choices of the menu (panel, display and lamps, output gain, size, keyboard section) on a
+    // page of their own, drawn in place of the panel. Opened from the menu or the gear in the top
+    // right corner; every choice takes effect at once and is kept as the menu keeps it. Nothing here
+    // is a pop-up menu, which in Logic's hosting process can leave the editor deaf to the scroll
+    // wheel. The page is 1000 units wide.
+    bool prefs_open = false;
+    struct PrefsHit { CGRect box; int kind, value; };  // kind: 0 panel, 1 display, 2 gain, 3 size, 4 done, 5 keyboard section
+    std::vector<PrefsHit> prefs_hits;
+
+    CGRect gear_box() const {
+        float g = std::max(15.f, 24 * sx());
+        return CGRectMake(width - g - 4, 4, g, g);
+    }
+
+    void draw_gear(CGContextRef c) {
+        CGRect b = gear_box();
+        float cx = (float)CGRectGetMidX(b), cy = (float)CGRectGetMidY(b), r = (float)b.size.width / 2;
+        CGContextSetRGBFillColor(c, 0, 0, 0, 0.45f);
+        CGContextFillEllipseInRect(c, b);
+        CGContextSetRGBStrokeColor(c, 0.93f, 0.93f, 0.9f, 0.95f);
+        CGContextSetLineWidth(c, r * 0.26f);
+        for (int i = 0; i < 8; i++) {
+            float a = i * 3.14159265f / 4;
+            CGContextMoveToPoint(c, cx + cosf(a) * r * 0.42f, cy + sinf(a) * r * 0.42f);
+            CGContextAddLineToPoint(c, cx + cosf(a) * r * 0.74f, cy + sinf(a) * r * 0.74f);
+        }
+        CGContextStrokePath(c);
+        CGContextSetLineWidth(c, r * 0.24f);
+        CGContextStrokeEllipseInRect(c, CGRectMake(cx - r * 0.44f, cy - r * 0.44f, r * 0.88f, r * 0.88f));
+    }
+
+    void draw_prefs(CGContextRef c, float backing) {
+        prefs_hits.clear();
+        const float u = width / 1000.f;
+        set_fill(c, 0xff141518);
+        CGContextFillRect(c, CGRectMake(0, 0, width, height));
+        TextScope scope(c);
+        NSFont* title = bold_font(15 * u, false);
+        NSFont* head = bold_font(8.5f * u, false);
+        NSFont* label = bold_font(8 * u, true);
+        auto box = [&](float x, float y, float w, float h) { return CGRectMake(x * u, y * u, w * u, h * u); };
+        // A label is centred in its box; a title or a heading starts at its left top corner.
+        auto text = [&](NSFont* f, NSString* str, float x, float y, float w, float h, uint32_t argb) {
+            if (f == label) text_centred(f, ns_colour(argb), str, (x + w / 2) * u, (y + h / 2) * u);
+            else text_from(f, ns_colour(argb), str, x * u, y * u);
+        };
+        const uint32_t ink = 0xffe6e7ea, dim = 0xff8d9097, accent = 0xfff6c416;
+        auto chosen = [&](float x, float y, float w, float h, bool on) {
+            set_stroke(c, on ? accent : 0xff3a3c42);
+            CGContextSetLineWidth(c, (on ? 2.2f : 1.f) * u);
+            stroke_round(c, box(x - 2, y - 2, w + 4, h + 4), 5 * u);
+        };
+        text(title, @"OB-12  Preferences", 22, 10, 400, 22, ink);
+
+        // The panel: its colours, and the photo skin when its images are there.
+        text(head, @"PANEL", 22, 38, 200, 12, dim);
+        const float tw = 108, th = 62;
+        int panels = panel_colour_count + (photo_available ? 1 : 0);
+        for (int i = 0; i < panels; i++) {
+            float x = 22 + i * (tw + 12), y = 54;
+            bool photo = i == panel_colour_count;
+            const PanelColours& set = panel_colour_sets[photo ? 0 : i];
+            set_fill(c, set.panel);
+            fill_round(c, box(x, y, tw, th), 4 * u);
+            bool images = photo && photo_ready();
+            if (images) {
+                CGContextSaveGState(c);
+                CGPathRef tile = CGPathCreateWithRoundedRect(box(x, y, tw, th), 4 * u, 4 * u, nullptr);
+                CGContextAddPath(c, tile);
+                CGContextClip(c);
+                CGPathRelease(tile);
+                fill_surface(c, box(x, y, tw, th), 0, backing);
+                CGContextRestoreGState(c);
+            }
+            set_stroke(c, set.print);
+            CGContextSetLineWidth(c, 0.9f * u);
+            stroke_round(c, box(x + 6, y + 6, tw - 12, th - 26), 3 * u);
+            int g = 0x14 + set.lift;
+            for (int k = 0; k < 3; k++) {  // three knobs, as the panel wears them
+                float ax = (x + 26 + k * 28) * u, ay = (y + 24) * u;
+                if (images) draw_sprite(c, photo_knob, ax, ay, 18 * u, 18 * u, 0);
+                else {
+                    CGContextSetRGBFillColor(c, g / 255.f, g / 255.f, (g + 2) / 255.f, 1);
+                    CGContextFillEllipseInRect(c, CGRectMake(ax - 8 * u, ay - 8 * u, 16 * u, 16 * u));
+                    set_stroke(c, 0xffd6d6d4);
+                    CGContextSetLineWidth(c, 1.2f * u);
+                    CGContextMoveToPoint(c, ax, ay);
+                    CGContextAddLineToPoint(c, ax, ay - 7 * u);
+                    CGContextStrokePath(c);
+                }
+            }
+            text(label, photo ? @"Photo" : [NSString stringWithUTF8String:set.name], x, y + th - 19, tw, 16, set.print);
+            chosen(x, y, tw, th, current_colours() == i);
+            prefs_hits.push_back({box(x, y, tw, th), 0, i});
+        }
+
+        // The display and the lamps.
+        text(head, @"DISPLAY AND LAMPS", 22, 128, 300, 12, dim);
+        for (int i = 0; i < panel_skin_count; i++) {
+            float x = 22 + i * (tw + 12), y = 144;
+            const PanelSkin& k = panel_skins[i];
+            set_fill(c, 0xff222327);
+            fill_round(c, box(x, y, tw, th), 4 * u);
+            CGContextSetRGBFillColor(c, k.off[0] / 255, k.off[1] / 255, k.off[2] / 255, 1);
+            CGContextFillRect(c, box(x + 8, y + 8, tw - 38, th - 30));
+            text_centred(label, [NSColor colorWithSRGBRed:k.on[0] / 255 green:k.on[1] / 255 blue:k.on[2] / 255 alpha:1], @"OB-12", (x + 8 + (tw - 38) / 2) * u, (y + 8 + (th - 30) / 2) * u);
+            float lx = (x + tw - 15) * u, ly = (y + 24) * u;
+            CGContextSetRGBFillColor(c, k.glow[0], k.glow[1], k.glow[2], 0.28f);
+            CGContextFillEllipseInRect(c, CGRectMake(lx - 9 * u, ly - 9 * u, 18 * u, 18 * u));
+            CGContextSetRGBFillColor(c, k.lamp[0], k.lamp[1], k.lamp[2], 1);
+            CGContextFillEllipseInRect(c, CGRectMake(lx - 5.5f * u, ly - 5.5f * u, 11 * u, 11 * u));
+            text(label, [NSString stringWithUTF8String:k.name], x, y + th - 19, tw, 16, ink);
+            chosen(x, y, tw, th, current_skin() == i);
+            prefs_hits.push_back({box(x, y, tw, th), 1, i});
+        }
+
+        // Output gain, 0 to +24 dB.
+        const float rx = 640, rw = 338;
+        int now_db = PanelView::output_gain_db();
+        text(head, [NSString stringWithFormat:@"OUTPUT GAIN   %@%d dB", now_db ? @"+" : @"", now_db], rx, 38, rw, 12, dim);
+        for (int db = 0; db <= 24; db++) {
+            float x = rx + db * (rw / 25), w = rw / 25 - 1.6f;
+            set_fill(c, db <= now_db ? accent : 0xff2f3136);
+            CGContextFillRect(c, box(x, 56, w, 20));
+            prefs_hits.push_back({box(x, 52, rw / 25, 28), 2, db});
+        }
+        text(label, @"0", rx - 4, 78, 16, 12, dim);
+        text(label, @"+12", rx + 12 * (rw / 25) - 4, 78, 22, 12, dim);
+        text(label, @"+24", rx + 24 * (rw / 25) - 6, 78, 22, 12, dim);
+
+        // Size.
+        text(head, @"SIZE", rx, 104, rw, 12, dim);
+        int n = sizeof scale_percents / sizeof scale_percents[0];
+        for (int i = 0; i < n; i++) {
+            float x = rx + i * (rw / n), w = rw / n - 5;
+            bool on = std::abs(width - PanelView::base_width * scale_percents[i] / 100) < 4;
+            set_fill(c, on ? accent : 0xff2f3136);
+            fill_round(c, box(x, 120, w, 22), 3 * u);
+            text(label, [NSString stringWithFormat:@"%d%%", scale_percents[i]], x, 120, w, 22, on ? 0xff141518 : ink);
+            prefs_hits.push_back({box(x, 120, w, 22), 3, scale_percents[i]});
+        }
+
+        // The keyboard section under the panel.
+        text(head, @"KEYBOARD SECTION", rx, 150, 150, 12, dim);
+        for (int i = 0; i < 2; i++) {
+            float x = rx + 150 + i * 62;
+            bool on = (bottom_on() ? 1 : 0) == i;
+            set_fill(c, on ? accent : 0xff2f3136);
+            fill_round(c, box(x, 145, 56, 22), 3 * u);
+            text(label, i ? @"On" : @"Off", x, 145, 56, 22, on ? 0xff141518 : ink);
+            prefs_hits.push_back({box(x, 145, 56, 22), 5, i});
+        }
+
+        // Back to the panel.
+        set_fill(c, accent);
+        fill_round(c, box(rx + rw - 110, 176, 110, 30), 4 * u);
+        text(label, @"DONE", rx + rw - 110, 176, 110, 30, 0xff141518);
+        prefs_hits.push_back({box(rx + rw - 110, 176, 110, 30), 4, 0});
+        text(label, @"Choices apply at once and are kept for every project.", rx, 182, rw - 120, 18, dim);
+    }
+
+    // A click on the page. The size is the view's to change: its percentage is returned (0: none).
+    int prefs_click(float x, float y) {
+        for (const PrefsHit& h : prefs_hits) {
+            if (!CGRectContainsPoint(h.box, CGPointMake(x, y))) continue;
+            if (h.kind == 0) write_colours(h.value);
+            else if (h.kind == 1) write_skin(h.value);
+            else if (h.kind == 2) write_gain(h.value);
+            else if (h.kind == 3) return h.value;
+            else if (h.kind == 5) { if (bottom_active()) bottom_up(); write_bottom(h.value != 0); }  // the clock gives the view its new height
+            else prefs_open = false;
+            break;
+        }
+        return 0;
+    }
 
     // The static art: drawn once per size into a layer at the screen's resolution.
-    void render_art(CGContextRef view) {
+    void render_art(CGContextRef view, float backing) {
         if (art_layer) { CGLayerRelease(art_layer); art_layer = nullptr; }
         if (width < 8 || height < 8) return;
+        photo_shown = photo_ready();
         art_layer = CGLayerCreateWithContext(view, CGSizeMake(width, height), nullptr);
         CGContextRef c = CGLayerGetContext(art_layer);
         CGContextTranslateCTM(c, 0, height);  // y down, as the art
         CGContextScaleCTM(c, 1, -1);
         set_fill(c, panel_now().panel);
         CGContextFillRect(c, CGRectMake(0, 0, width, height));
+        if (photo_shown) fill_surface(c, CGRectMake(0, 0, width, height), 0, backing);
         CGContextSaveGState(c);
         CGContextTranslateCTM(c, left(), 0);
         float scale = art_scale();
@@ -563,57 +1160,74 @@ struct PanelArt {
 
     void draw_panel_c(CGContextRef c) {
         float s = sx();
+        const bool low = bottom_on();  // beside the wheels, not in the column
         CGContextSaveGState(c);
         CGContextTranslateCTM(c, left(), 0);
+        auto P = [&](float x, float y) { spot(x, y); return CGPointMake(x * s, y * s); };
+        auto segment = [&](float ax, float ay, float bx, float by) {
+            CGPoint a = P(ax, ay), b = P(bx, by);
+            CGContextMoveToPoint(c, a.x, a.y);
+            CGContextAddLineToPoint(c, b.x, b.y);
+            CGContextStrokePath(c);
+        };
         const float x0 = -226, x1 = -12, line = 2.7f * s;
         struct Box { float y0, y1, bar; bool title_top; NSString* title; };
         const Box boxes[] = {{20, 230, 38, true, @"WHEEL MODE"}, {250, 440, 422, false, @"KEYBOARD SENSE"}, {460, 667, 649, false, @"RIBBON"}};
-        NSFont* title = [NSFont fontWithName:@"Arial-BoldMT" size:13.5f * s] ?: [NSFont boldSystemFontOfSize:13.5f * s];
-        NSFont* label = [NSFont fontWithName:@"Arial-BoldMT" size:10.5f * s] ?: [NSFont boldSystemFontOfSize:10.5f * s];
-        NSColor* cream = [NSColor colorWithSRGBRed:0xec / 255.0 green:0xe5 / 255.0 blue:0xc6 / 255.0 alpha:1];
-        NSGraphicsContext* ns = [NSGraphicsContext graphicsContextWithCGContext:c flipped:YES];
-        [NSGraphicsContext saveGraphicsState];
-        [NSGraphicsContext setCurrentContext:ns];
-        auto text = [&](NSFont* font, NSString* str, float cx, float cy) {
-            NSDictionary* attrs = @{NSFontAttributeName: font, NSForegroundColorAttributeName: cream};
-            NSSize size = [str sizeWithAttributes:attrs];
-            [str drawAtPoint:NSMakePoint(cx * s - size.width / 2, cy * s - size.height / 2) withAttributes:attrs];
-        };
-        set_stroke(c, panel_now().print);
-        CGContextSetLineWidth(c, line);
-        for (const Box& b : boxes) {
-            CGPathRef rounded = CGPathCreateWithRoundedRect(CGRectMake(x0 * s, b.y0 * s, (x1 - x0) * s, (b.y1 - b.y0) * s), 15 * s, 15 * s, nullptr);
-            CGContextAddPath(c, rounded);
-            CGContextStrokePath(c);
-            CGPathRelease(rounded);
-            CGContextMoveToPoint(c, x0 * s, b.bar * s);
-            CGContextAddLineToPoint(c, x1 * s, b.bar * s);
-            CGContextStrokePath(c);
-            text(title, b.title, (x0 + x1) / 2, b.title_top ? (b.y0 + b.bar) / 2 : (b.bar + b.y1) / 2);
+        NSFont* title = bold_font(13.5f * s, low);
+        NSFont* label = bold_font(10.5f * s, low);
+        NSColor* print = ns_colour(panel_now().print);
+        {
+            TextScope scope(c);
+            auto text = [&](NSFont* font, NSString* str, float cx, float cy) {
+                spot(cx, cy);
+                text_centred(font, print, str, cx * s, cy * s);
+            };
+            set_stroke(c, panel_now().print);
+            CGContextSetLineWidth(c, line);
+            for (const Box& b : boxes) {
+                if (low && &b == &boxes[2]) continue;  // on the unit the ribbon's keys stand free
+                CGPoint a = P(x0, b.y0), e = P(x1, b.y1);
+                stroke_round(c, CGRectMake(a.x, a.y, e.x - a.x, e.y - a.y), (low ? 9 : 15) * s);
+                segment(x0, b.bar, x1, b.bar);
+                text(title, b.title, (x0 + x1) / 2, b.title_top ? (b.y0 + b.bar) / 2 : (b.bar + b.y1) / 2);
+            }
+            text(label, @"STND", -195, 82);
+            text(label, @"M.MORPH", -145, 82);
+            text(label, @"AFTERTOUCH", -68, 96);
+            text(label, @"EXCHANGE", -68, 111);
+            text(label, @"VELOCITY", -170, 372);
+            text(label, @"AFTERTOUCH", -68, 372);
+            text(label, @"RELATIVE", -170, 592);
+            text(label, @"HOLD", -68, 592);
+            if (low) {
+                // As on the unit: a line joins the ribbon's two keys and runs on from HOLD, round the
+                // corner, to the ribbon's end; the model's name stands under the ribbon.
+                const float ky = panel_frame_h + 238, ry = panel_frame_h + 319;
+                CGContextSetLineWidth(c, line * 0.7f);
+                segment(366 + 24, ky, 457 - 24, ky);
+                segment(457 + 24, ky, 534, ky);
+                segment(534, ky, 534, ry);
+                segment(534, ry, 509, ry);
+                NSFont* name = [NSFont fontWithName:@"TimesNewRomanPSMT" size:62 * s] ?: [NSFont fontWithName:@"Times-Roman" size:62 * s] ?: [NSFont systemFontOfSize:62 * s];
+                text_centred(name, print, @"OB•12", 395 * s, (panel_frame_h + 389) * s);
+            }
         }
-        text(label, @"STND", -195, 82);
-        text(label, @"M.MORPH", -145, 82);
-        text(label, @"AFTERTOUCH", -68, 96);
-        text(label, @"EXCHANGE", -68, 111);
-        text(label, @"VELOCITY", -170, 372);
-        text(label, @"AFTERTOUCH", -68, 372);
-        text(label, @"RELATIVE", -170, 592);
-        text(label, @"HOLD", -68, 592);
-        [NSGraphicsContext restoreGraphicsState];
         for (const PanelLed& led : panel_leds) {
             if (led.x >= 0 || led.lamp) continue;
+            CGPoint at = P(led.x, led.y);
             set_fill(c, 0xff0c0c0e);
-            CGContextFillEllipseInRect(c, CGRectMake((led.x - 3.4f) * s, (led.y - 3.4f) * s, 6.8f * s, 6.8f * s));
+            CGContextFillEllipseInRect(c, CGRectMake(at.x - 3.4f * s, at.y - 3.4f * s, 6.8f * s, 6.8f * s));
             set_stroke(c, panel_now().print);
             CGContextSetLineWidth(c, 0.9f * s);
-            CGContextStrokeEllipseInRect(c, CGRectMake((led.x - 3.6f) * s, (led.y - 3.6f) * s, 7.2f * s, 7.2f * s));
+            CGContextStrokeEllipseInRect(c, CGRectMake(at.x - 3.6f * s, at.y - 3.6f * s, 7.2f * s, 7.2f * s));
         }
         for (const PanelKey& k : panel_keys) {
             if (k.x >= 0) continue;
+            CGPoint at = P(k.x, k.y), shine = P(k.x - 3, k.y - 4);
             set_fill(c, 0xff141416);
-            CGContextFillEllipseInRect(c, CGRectMake((k.x - 21) * s, (k.y - 12) * s, 42 * s, 24 * s));
+            CGContextFillEllipseInRect(c, CGRectMake(at.x - 21 * s, at.y - 12 * s, 42 * s, 24 * s));
             set_fill(c, 0xff3a3a3e);
-            CGContextFillEllipseInRect(c, CGRectMake((k.x - 3 - 13) * s, (k.y - 4 - 5) * s, 26 * s, 10 * s));
+            CGContextFillEllipseInRect(c, CGRectMake(shine.x - 13 * s, shine.y - 5 * s, 26 * s, 10 * s));
         }
         CGContextRestoreGState(c);
     }
@@ -736,7 +1350,7 @@ struct PanelArt {
 
     // The area a control covers in view units, with its marks and shadow: what to redraw when it moves.
     CGRect dial_rect() const {
-        float s = sx(), r = (panel_dial_r + 24) * s;
+        float s = sx(), r = (photo_shown ? panel_dial_r * 1.5f + 8 : panel_dial_r + 24) * s;  // the photo wheel has a shadow under it
         return CGRectMake(left() + panel_dial_x * s - r, panel_dial_y * s - r, 2 * r, 2 * r);
     }
     CGRect pot_rect(int i) const {
@@ -757,7 +1371,8 @@ struct PanelArt {
     }
 
     void paint(CGContextRef c, float backing, CGRect dirty) {
-        if (!art_layer || art_backing != backing) { render_art(c); art_backing = backing; }
+        if (prefs_open) { draw_prefs(c, backing); return; }
+        if (!art_layer || art_backing != backing) { render_art(c, backing); art_backing = backing; }
         set_fill(c, panel_now().panel);
         CGContextFillRect(c, CGRectMake(0, 0, width, height));
         if (art_layer) {
@@ -768,6 +1383,7 @@ struct PanelArt {
             CGContextRestoreGState(c);
         }
         draw_dynamic(c, backing, false, dirty);
+        if (CGRectIntersectsRect(dirty, gear_box())) draw_gear(c);
     }
 
     // The moving parts, LCD, lamps and marks, over the static art. visible: view units; with
@@ -778,13 +1394,17 @@ struct PanelArt {
         CGContextTranslateCTM(c, left(), 0);
         if (vector_lcd) draw_lcd_vector(c, CGRectOffset(visible, -left(), 0));
         else draw_lcd(c, backing);
-        draw_moving(c, CGRectOffset(CGRectInset(visible, -12, -12), -left(), 0));
+        // Caps and knob faces move with their values; the photo skin has an image for each.
+        if (photo_shown) draw_photo(c, CGRectOffset(CGRectInset(visible, -12, -12), -left(), 0), backing);
+        else draw_moving(c, CGRectOffset(CGRectInset(visible, -12, -12), -left(), 0));
         uint8_t latches[16];
         memcpy(latches, leds_shown, sizeof latches);
         const PanelSkin& skin = panel_skins[current_skin()];
         for (const PanelLed& led : panel_leds) {
             if (!(latches[led.latch] >> led.bit & 1)) continue;
-            float x = led.x * s, y = led.y * s;
+            float x = led.x, y = led.y;
+            spot(x, y);
+            x *= s; y *= s;
             float r = led.lamp ? 5.6f : 3.1f;
             auto ellipse = [&](float cx, float cy, float rx, float ry) { CGContextFillEllipseInRect(c, CGRectMake(cx - rx, cy - ry, rx * 2, ry * 2)); };
             CGContextSetRGBFillColor(c, skin.glow[0], skin.glow[1], skin.glow[2], 0.28f);
@@ -798,7 +1418,7 @@ struct PanelArt {
         int count = sizeof panel_pots / sizeof panel_pots[0];
         for (int i = 0; i < count; i++) {
             const PanelPot& p = panel_pots[i];
-            if (moving[i].found) continue;
+            if (moving[i].found || photo_shown) continue;
             float value = pot_value[i] / 255.f;
             if (p.slider) {
                 float y = (p.y + 44 - value * 88) * s;
@@ -816,16 +1436,20 @@ struct PanelArt {
         if (down_key >= 0) {
             const PanelKey& k = panel_keys[down_key];
             CGContextSetRGBFillColor(c, skin.lamp[0], skin.lamp[1], skin.lamp[2], 0.45f);  // in the lamps' colour
-            CGContextFillEllipseInRect(c, CGRectMake((k.x - 21) * s, (k.y - 12) * s, 42 * s, 24 * s));
+            float kx = k.x, ky = k.y;
+            spot(kx, ky);
+            CGContextFillEllipseInRect(c, CGRectMake((kx - 21) * s, (ky - 12) * s, 42 * s, 24 * s));
         }
         CGContextRestoreGState(c);
+        if (bottom_on()) draw_bottom(c, visible);
     }
 
     // The static art drawn as vectors, only the runs that reach `visible` (view units): for the
     // magnifier, sharp at any zoom where the cached layer would be blurred.
-    void draw_static_vector(CGContextRef c, CGRect visible) {
+    void draw_static_vector(CGContextRef c, CGRect visible, float backing) {
         set_fill(c, panel_now().panel);
         CGContextFillRect(c, visible);
+        if (photo_ready()) fill_surface(c, visible, 0, backing);
         float scale = art_scale();
         if (scale <= 0) return;
         CGRect art_visible = CGRectMake((visible.origin.x - left()) / scale, visible.origin.y / scale,
@@ -841,7 +1465,7 @@ struct PanelArt {
         }
         while (depth--) CGContextRestoreGState(c);
         CGContextRestoreGState(c);
-        if (visible.origin.x < left()) draw_panel_c(c);  // its text is the costly part: only when seen
+        if (bottom_on() || visible.origin.x < left()) draw_panel_c(c);  // its text is the costly part: only when seen
     }
 
     // The LCD as one rectangle a dot, for the cells inside `visible` (units after the left shift).
@@ -897,7 +1521,7 @@ struct PanelArt {
         CGContextTranslateCTM(c, 0, height * z);  // y down, as the panel
         CGContextScaleCTM(c, 1, -1);
         CGContextScaleCTM(c, z, z);
-        draw_static_vector(c, CGRectMake(0, 0, width, height));
+        draw_static_vector(c, CGRectMake(0, 0, width, height), bk * z);
         zoom_layer_z = z; zoom_layer_bk = bk; zoom_layer_w = width; zoom_layer_h = height;
         return zoom_layer;
     }
@@ -926,6 +1550,7 @@ struct PanelArt {
 
     void mouse_down(float x, float y) {
         float s = sx();
+        if (bottom_down(x / s, y / s)) return;
         float fx = (x - left()) / s, fy = y / s;
         int count = sizeof panel_pots / sizeof panel_pots[0];
         for (int i = 0; i < count; i++) {
@@ -936,7 +1561,9 @@ struct PanelArt {
         int keys = sizeof panel_keys / sizeof panel_keys[0];
         for (int i = 0; i < keys; i++) {
             const PanelKey& k = panel_keys[i];
-            if (fabsf(fx - k.x) < 24 && fabsf(fy - k.y) < 15) {
+            float kx = k.x, ky = k.y;
+            spot(kx, ky);
+            if (fabsf(fx - kx) < 24 && fabsf(fy - ky) < 15) {
                 down_key = i;
                 engine.key(k.bar, k.bit, true);
                 return;
@@ -950,6 +1577,7 @@ struct PanelArt {
     }
 
     void mouse_move(float x, float y) {
+        if (bottom_active()) { bottom_move(x / sx(), y / sx()); return; }
         if (drag_pot >= 0) set_pot(drag_pot, drag_start_value + (int)((drag_start_y - y) * 256 / std::max(60, height / 3)));
         if (drag_dial) {
             float s = sx();
@@ -964,6 +1592,7 @@ struct PanelArt {
     }
 
     void mouse_up() {
+        if (bottom_active()) { bottom_up(); return; }
         if (down_key >= 0) engine.key(panel_keys[down_key].bar, panel_keys[down_key].bit, false);
         down_key = drag_pot = -1;
         drag_dial = false;
@@ -1196,8 +1825,13 @@ struct Canvas {
     art->load(ob12mac::rom_folder() + "/panel.ob12p");
     art->find_moving();
     art->find_dial();
+    art->find_skin();
     art->recolour();  // after the finders: they know the parts by the art's own colours
+    art->photo_state = photo_on();
+    art->bottom_shown = bottom_on();
     art->build_paths();
+    if (getenv("OB12_PANEL_PREFS")) art->prefs_open = true;  // study: a picture of the preferences page
+    if (const char* n = getenv("OB12_PANEL_SHOT_NOTE")) { art->kb_note = atoi(n) & 127; art->kb_travel[art->kb_note] = 1; }  // study: this note shown as held
     int w = load_width();
     int h = (int)lroundf(w / art->aspect());
     self = [super initWithFrame:NSMakeRect(0, 0, w, h + strip_height)];
@@ -1257,10 +1891,21 @@ struct Canvas {
 // redrawing at their own rate (up to 120 a second) piled up and froze the editor.
 - (void)clockTick {
     if (_skinShown != current_skin()) { _skinShown = current_skin(); _dirty = YES; }
-    if (_art->colours_shown != current_colours()) { _art->recolour(); _art->art_backing = 0; _dirty = YES; }
+    // The panel's colours, the photo skin and the keyboard section, chosen in any open panel.
+    int changed = _art->settings_changed();
+    if (changed) _dirty = YES;
+    if (changed & 2) [self fitWidth:_art->width];  // the view grows or shrinks by the keyboard section
+    if (_art->step_keys()) _partDirty = CGRectUnion(_partDirty, _art->bottom_rect());
     bool lcd = _art->poll_lcd();
     CGRect lamps = _art->poll_leds();
     bool leds = !CGRectIsNull(lamps);
+    if (_art->prefs_open) {  // the page changes only with a click
+        if (_dirty) [self setNeedsDisplay:YES];
+        _dirty = NO;
+        _partDirty = CGRectNull;
+        _lastLoupe = CGRectZero;
+        return;
+    }
     CGRect area = CGRectZero;
     if (_loupe.on) {
         NSPoint at = self.window ? [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil] : _mouse;
@@ -1592,7 +2237,7 @@ struct Canvas {
     CGContextRef c = [NSGraphicsContext currentContext].CGContext;
     float backing = self.window ? (float)self.window.backingScaleFactor : 2.f;
     _art->paint(c, backing, dirty);
-    if (_loupe.on) [self drawLoupe:c backing:backing dirty:dirty];
+    if (_loupe.on && !_art->prefs_open) [self drawLoupe:c backing:backing dirty:dirty];
     // The bar under the panel, with the magnifier's button and a hint.
     CGRect bar = CGRectMake(0, _art->height, _art->width, self.bounds.size.height - _art->height);
     CGContextSetRGBFillColor(c, 0.07f, 0.07f, 0.08f, 1);
@@ -1610,12 +2255,24 @@ struct Canvas {
     if (event.modifierFlags & NSEventModifierFlagControl) { [self rightMouseDown:event]; return; }
     NSPoint p = [self at:event];
     if (p.y >= _art->height) return;  // the bar under the panel
-    _art->mouse_down(p.x, p.y);
     _dirty = YES;
+    if (_art->prefs_open) {
+        int percent = _art->prefs_click((float)p.x, (float)p.y);
+        if (percent) [self pickPercent:percent];
+        return;
+    }
+    if (CGRectContainsPoint(_art->gear_box(), p)) { _art->prefs_open = true; return; }
+    _art->mouse_down(p.x, p.y);
 }
 - (void)mouseDragged:(NSEvent*)event {
     NSPoint p = [self at:event];
     _mouse = p;
+    if (_art->prefs_open) return;
+    if (_art->bottom_active()) {  // a slide along the keys, a wheel: only the keyboard section is redrawn
+        _art->mouse_move(p.x, p.y);
+        _partDirty = CGRectUnion(_partDirty, _art->bottom_rect());
+        return;
+    }
     CGRect before = _art->drag_rect();
     _art->mouse_move(p.x, p.y);
     // Only the control being turned is redrawn while it turns, not the whole panel.
@@ -1632,7 +2289,7 @@ struct Canvas {
 - (void)scrollWheel:(NSEvent*)event {
     // The trackpad's inertia goes on sending events after the fingers lift: it would turn the
     // encoder on its own. Only the gesture itself turns it, and a few detents an event at most.
-    if (event.momentumPhase != NSEventPhaseNone) return;
+    if (event.momentumPhase != NSEventPhaseNone || _art->prefs_open) return;
     static float rest = 0;
     if (event.phase == NSEventPhaseBegan) rest = 0;
     rest += event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / 12 : event.scrollingDeltaY;
@@ -1647,6 +2304,13 @@ struct Canvas {
 - (void)rightMouseDown:(NSEvent*)event {
     NSMenu* menu = [[NSMenu alloc] initWithTitle:@"OB-12"];
     menu.autoenablesItems = NO;
+    NSMenuItem* prefs = [menu addItemWithTitle:@"Preferences…" action:@selector(togglePrefs:) keyEquivalent:@""];
+    prefs.target = self;
+    prefs.state = _art->prefs_open ? NSControlStateValueOn : NSControlStateValueOff;
+    NSMenuItem* keyboard = [menu addItemWithTitle:@"Keyboard section" action:@selector(toggleBottom:) keyEquivalent:@""];
+    keyboard.target = self;
+    keyboard.state = bottom_on() ? NSControlStateValueOn : NSControlStateValueOff;
+    [menu addItem:[NSMenuItem separatorItem]];
     [[menu addItemWithTitle:@"Load .syx / .mid into MIDI IN…" action:@selector(loadSysex:) keyEquivalent:@""] setTarget:self];
     size_t sent = _machine.engine->sysex_sent();
     NSMenuItem* dump = [menu addItemWithTitle:[NSString stringWithFormat:@"Save MIDI OUT sysex as .syx (%zu bytes)…", sent] action:@selector(saveDump:) keyEquivalent:@""];
@@ -1678,6 +2342,12 @@ struct Canvas {
         item.tag = i;
         item.state = i == current_colours() ? NSControlStateValueOn : NSControlStateValueOff;
     }
+    if (photo_available) {
+        NSMenuItem* item = [colours addItemWithTitle:@"Photo" action:@selector(setColours:) keyEquivalent:@""];
+        item.target = self;
+        item.tag = panel_colour_count;
+        item.state = current_colours() == panel_colour_count ? NSControlStateValueOn : NSControlStateValueOff;
+    }
     [menu addItemWithTitle:@"Panel" action:nil keyEquivalent:@""].submenu = colours;
     [menu addItem:[NSMenuItem separatorItem]];
     for (int percent : scale_percents) {
@@ -1695,7 +2365,7 @@ struct Canvas {
 - (void)setGain:(NSMenuItem*)item { write_gain((int)item.tag); }
 
 - (void)setColours:(NSMenuItem*)item {
-    if (item.tag >= 0 && item.tag < panel_colour_count) write_colours((int)item.tag);  // the clock redraws
+    if (item.tag >= 0 && item.tag <= panel_colour_count) write_colours((int)item.tag);  // the clock redraws; panel_colour_count: the photo skin
 }
 
 - (void)setSkin:(NSMenuItem*)item {
@@ -1703,12 +2373,29 @@ struct Canvas {
     write_skin((int)item.tag);  // the clock sees the change and redraws
 }
 
-- (void)setScale:(NSMenuItem*)item {
-    int width = std::max(min_width, PanelView::base_width * (int)item.tag / 100);
+- (void)setScale:(NSMenuItem*)item { [self pickPercent:(int)item.tag]; }
+
+- (void)pickPercent:(int)percent {
+    int width = std::max(min_width, PanelView::base_width * percent / 100);
     save_width(width);
+    [self fitWidth:width];
+}
+
+// The view at this width, with the height that goes with it: the owner's to give where there is one.
+- (void)fitWidth:(int)width {
     if (_widthRequest) { _widthRequest(width); return; }
     [self setFrameSize:NSMakeSize(width, lroundf(width / _art->aspect()) + strip_height)];
     [self setNeedsDisplay:YES];
+}
+
+- (void)togglePrefs:(id)sender {
+    _art->prefs_open = !_art->prefs_open;
+    _dirty = YES;
+}
+
+- (void)toggleBottom:(id)sender {
+    if (_art->bottom_active()) _art->bottom_up();
+    write_bottom(!bottom_on());  // the clock sees the change and gives the view its new height
 }
 
 - (void)loadSysex:(id)sender {

@@ -18,6 +18,8 @@
 #include <vector>
 #include "ob12_engine.h"
 #include "panel_controls.h"
+#include <shellapi.h>
+#pragma comment(lib, "shell32.lib")  // the about page opens its links in the browser
 #include "panel_about.h"
 #include "panel_skins.h"
 #include "panel_view.h"
@@ -1312,8 +1314,15 @@ struct PanelView::Impl {
         target->DrawEllipse(D2D1::Ellipse(c, r * 0.44f, r * 0.44f), brush, r * 0.24f);
     }
 
-    // The about page, in place of the preferences page: the version, and who made what.
+    // The about page, in place of the preferences page: the version, and who made what, each with a
+    // link that opens in the browser.
     bool about_open = false;
+    void open_link(int index) {
+        if (index < 0 || index >= (int)(sizeof panel_credits / sizeof panel_credits[0])) return;
+        std::wstring url = L"https://";
+        for (const char* p = panel_credits[index].link; *p; p++) url += (wchar_t)*p;
+        ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
     void draw_about() {
         const float u = width / 1000.f;
         IDWriteFactory* dw = nullptr;
@@ -1340,10 +1349,16 @@ struct PanelView::Impl {
         text(title, "About OB-12", 22, 10, 400, 22, ink);
         text(name, version, 150, 16, 300, 12, dim);
         float y = 44;
+        int index = 0;
         for (const PanelCredit& c : panel_credits) {
             text(name, c.who, 22, y, 150, 12, accent);
-            text(body, c.what, 172, y, 810, 12, ink);
+            if (c.link[0]) {
+                text(body, c.link, 172, y, 205, 12, 0xff7db4ff);
+                prefs_hits.push_back({box(172, y - 2, 205, 15), 11, index});
+            }
+            text(body, c.what, 382, y, 600, 12, ink);
             y += 17;
+            index++;
         }
         brush->SetColor(color(accent));
         target->FillRoundedRectangle(D2D1::RoundedRect(box(868, 176, 110, 30), 4 * u, 4 * u), brush);
@@ -1540,6 +1555,7 @@ struct PanelView::Impl {
         else if (kind == 8) reset_memory();
         else if (kind == 9) about_open = true;
         else if (kind == 10) about_open = false;
+        else if (kind == 11) open_link(value);
         InvalidateRect(window, nullptr, FALSE);
     }
 

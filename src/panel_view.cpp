@@ -1017,7 +1017,9 @@ struct PanelView::Impl {
         if (const char* k = getenv("OB12_PANEL_SHOT_KEY")) down_key = atoi(k);  // study: this key of panel_keys shown as held
         if (const char* n = getenv("OB12_PANEL_SHOT_NOTE")) {  // study: this note of the keyboard section shown as held
             kb_note = atoi(n);
-            if (const char* t = getenv("OB12_PANEL_SHOT_TRAVEL")) kb_travel[kb_note & 127] = (float)atof(t) - 0.5f;  // and this far down
+            const char* t = getenv("OB12_PANEL_SHOT_TRAVEL");  // and this far down, 0 to 1
+            kb_travel[kb_note & 127] = t ? (float)atof(t) : 1.f;
+            kb_frozen = true;
         }
         drop_target();
         IWICImagingFactory* wic = nullptr;
@@ -1069,12 +1071,14 @@ struct PanelView::Impl {
     // keyboard on MIDI IN would. Frame units from the window's left edge; the panel ends at 687.
     bool bottom_shown = false;
     int kb_note = -1;         // the key held by the mouse, a MIDI note
-    float kb_travel[128] = {};  // how far down each key is drawn, 0 to 1: two frames of travel each way
+    float kb_travel[128] = {};  // how far down each key is drawn, 0 to 1: about an eighth of a second each way
+    ULONGLONG kb_tick = 0;      // when the travel was last moved on
+    bool kb_frozen = false;     // study: the travel stays as a shot set it
     int wheel_drag = 0;       // 1 pitch, 2 modulation
     float pitch_pos = 0;      // -1 to 1, springs back
     float mod_pos = 0;        // 0 to 1, stays
     static constexpr float panel_h = 687;  // panel_frame_h, as a constant expression
-    static constexpr float kx0 = 578, kx1 = 2546, ky0 = panel_h + 8, ky1 = panel_h + 408;
+    static constexpr float kx0 = 578, kx1 = 2546, ky0 = panel_h + 8, ky1 = panel_h + 440;  // the keys end at the case's front edge
     static constexpr float wy0 = panel_h + 32, wy1 = panel_h + 198;
     static constexpr float pitch_x = 112, mod_x = 202, wheel_w = 64;
 
@@ -1175,16 +1179,13 @@ struct PanelView::Impl {
         const float ww = (kx1 - kx0) / 29;
         brush->SetColor(color(0xff0b0b0d));
         target->FillRectangle(rect(kx0 - 6, ky0 - 8, kx1 + 6, ky1), brush);
-        // The keys overhang the case: under their front ends lies its dark front strip, in their shadow.
-        brush->SetColor(color(0xff3a3b40));
-        target->FillRectangle(rect(kx0 - 6, ky1 - 1, kx1 + 6, panel_h + bottom_h), brush);
-        for (int i = 0; i < 5; i++) {
-            brush->SetColor(D2D1::ColorF(0, 0, 0, 0.16f));
-            target->FillRectangle(rect(kx0 - 2, ky1 - 1, kx1 + 4, ky1 + 5 + i * 4.5f), brush);
-        }
         const bool photo_keys = photo_shown && photo_kb[0] && photo_kb[1] && photo_kb[2] && photo_kb[3];
-        for (int n = 36; n <= 84; n++)  // a key goes down and comes up over two frames, not at once
-            kb_travel[n] = std::max(0.f, std::min(1.f, kb_travel[n] + (kb_note == n ? 0.5f : -0.5f)));
+        // A key goes down and comes up in about an eighth of a second, through its half way picture.
+        ULONGLONG now = GetTickCount64();
+        float step = kb_frozen ? 0 : std::min(0.5f, (float)(now - kb_tick) / 120.f);
+        kb_tick = now;
+        for (int n = 36; n <= 84; n++)
+            kb_travel[n] = std::max(0.f, std::min(1.f, kb_travel[n] + (kb_note == n ? step : -step)));
         // A key has three pictures: at rest, half way down, down. Between two of them it is the upper
         // one with the lower one faded over it; without the middle picture, between the outer two.
         auto key_image = [&](int up, float travel, const D2D1_RECT_F& box) {
@@ -1210,23 +1211,37 @@ struct PanelView::Impl {
                 key_image(0, kb_travel[white_note(w)], rect(kx0 + w * ww + 0.8f, ky0, kx0 + (w + 1) * ww - 0.8f, ky1));
                 continue;
             }
-            brush->SetColor(color(shade(0xfff3f1e9, 0xffc4c1b7, kb_travel[white_note(w)])));
-            target->FillRectangle(rect(kx0 + w * ww + 1.2f, ky0, kx0 + (w + 1) * ww - 1.2f, ky1), brush);
+            float travel = kb_travel[white_note(w)], x0 = kx0 + w * ww + 1.2f, x1 = kx0 + (w + 1) * ww - 1.2f;
+            brush->SetColor(color(shade(0xfff3f1e9, 0xffcfccc2, travel)));
+            target->FillRectangle(rect(x0, ky0, x1, ky1), brush);
+            brush->SetColor(D2D1::ColorF(0, 0, 0, 0.05f));  // its right edge turns away from the light
+            target->FillRectangle(rect(x1 - 3, ky0, x1, ky1), brush);
+            for (int i = 0; i < 3 && travel > 0; i++) {  // going down, its neighbours shade both its edges
+                brush->SetColor(D2D1::ColorF(0, 0, 0, 0.09f * travel));
+                target->FillRectangle(rect(x0, ky0, x0 + 3 + i * 3, ky1), brush);
+                target->FillRectangle(rect(x1 - 3 - i * 3, ky0, x1, ky1), brush);
+            }
         }
         for (int w = 0; w < 28; w++) {
             if (!sharp_after(w)) continue;
             float cx = kx0 + (w + 1) * ww, y1 = ky0 + (ky1 - ky0) * 0.62f;
             float travel = kb_travel[white_note(w) + 1];
             if (photo_keys) {
-                brush->SetColor(D2D1::ColorF(0, 0, 0, 0.38f - 0.20f * travel));  // its shadow on the whites, to the right and below
-                target->FillRoundedRectangle(D2D1::RoundedRect(rect(cx - ww * 0.26f, ky0, cx + ww * 0.36f, y1 + 6), 3 * s, 3 * s), brush);
+                // Its shadow on the whites, to the right and below: long while it stands high, short when it is down.
+                brush->SetColor(D2D1::ColorF(0, 0, 0, 0.42f - 0.30f * travel));
+                target->FillRoundedRectangle(D2D1::RoundedRect(rect(cx - ww * 0.26f, ky0, cx + ww * (0.40f - 0.09f * travel), y1 + 9 - 8 * travel), 3 * s, 3 * s), brush);
                 key_image(2, travel, rect(cx - ww * 0.3f, ky0 - 4, cx + ww * 0.3f, y1));
                 continue;
             }
-            brush->SetColor(D2D1::ColorF(0, 0, 0, 0.30f - 0.16f * travel));  // its shadow on the whites
-            target->FillRectangle(rect(cx - ww * 0.27f, ky0, cx + ww * 0.35f, y1 + 5), brush);
-            brush->SetColor(color(shade(0xff26272b, 0xff111113, travel)));
+            // A drawn sharp from above: its shadow on the whites, its foot, and its top face, narrower
+            // than the foot, with the sloped front below it. Going down, the shadow shortens and the
+            // top darkens and reaches further over the front.
+            brush->SetColor(D2D1::ColorF(0, 0, 0, 0.40f - 0.30f * travel));
+            target->FillRectangle(rect(cx - ww * 0.26f, ky0, cx + ww * (0.40f - 0.09f * travel), y1 + 9 - 8 * travel), brush);
+            brush->SetColor(color(shade(0xff4a4b53, 0xff1d1e21, travel)));  // the sides and the front catch the light
             target->FillRectangle(rect(cx - ww * 0.3f, ky0 - 4, cx + ww * 0.3f, y1), brush);
+            brush->SetColor(color(shade(0xff1d1e22, 0xff0d0d0f, travel)));
+            target->FillRectangle(rect(cx - ww * 0.3f + 3, ky0 - 4, cx + ww * 0.3f - 3, y1 - 18 + 12 * travel), brush);
         }
         // The keys run in under the panel's edge, which shades their far ends.
         for (int i = 0; i < 5; i++) {

@@ -91,6 +91,7 @@ int main(int argc, char** argv) {
     wc.lpfnWndProc = frame_proc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1));  // src/ob12_player.rc
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wc.lpszClassName = L"OB12Player";
     RegisterClassW(&wc);

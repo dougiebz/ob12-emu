@@ -1,11 +1,13 @@
 #!/bin/bash
-# OB-12 Audio Unit (AUv2, universal arm64 + x86_64) and its .pkg installer.
+# OB-12 for macOS (universal arm64 + x86_64): the Audio Unit (AUv2), the standalone app, and one
+# .pkg installer for both.
 #
 # usage: mac/build_au.sh <rom folder> [--install] [--no-pkg]
 #
 #   <rom folder>  the decoded firmware: the "rom" folder of the Windows release bundle
 #                 (OB12.vst3/Contents/x86_64-win/rom), or one made with tools/ob12_sysex.py.
-#   --install     also copy the component to ~/Library/Audio/Plug-Ins/Components and run auval.
+#   --install     also copy the component to ~/Library/Audio/Plug-Ins/Components and run auval,
+#                 and the app to /Applications (~/Applications if that is not writable).
 #   --no-pkg      skip the installer.
 #
 # Needs only the Command Line Tools (xcode-select --install): clang, python3, codesign, pkgbuild.
@@ -72,8 +74,10 @@ MAC="-I$ROOT/src -I$ROOT/mac -fobjc-arc"
 "$CXX" $CXXFLAGS $CORE -c "$ROOT/src/f2mc16/f2mc16.cpp"       -o "$OUT/obj/f2mc16.o" &
 "$CXX" $CXXFLAGS $CORE -c "$ROOT/src/tms57070/tms57070.cpp"   -o "$OUT/obj/tms57070.o" &
 "$CXX" $CXXFLAGS $CORE -c "$ROOT/src/ob12_engine.cpp"         -o "$OUT/obj/ob12_engine.o" &
-"$CXX" $CXXFLAGS $MAC  -c "$ROOT/mac/ob12_au.mm"              -o "$OUT/obj/ob12_au.o" &
 "$CXX" $CXXFLAGS $MAC  -c "$ROOT/mac/panel_view_mac.mm"       -o "$OUT/obj/panel_view_mac.o" &
+"$CXX" $CXXFLAGS $MAC  -c "$ROOT/mac/ob12_shared.mm"          -o "$OUT/obj/ob12_shared.o" &
+"$CXX" $CXXFLAGS $MAC  -c "$ROOT/mac/ob12_au.mm"              -o "$OUT/au_main.o" &
+"$CXX" $CXXFLAGS $MAC  -c "$ROOT/mac/ob12_app.mm"             -o "$OUT/app_main.o" &
 FAIL=0
 for job in $(jobs -p); do wait "$job" || FAIL=1; done
 [ $FAIL = 0 ] || { echo "compile failed"; exit 1; }
@@ -81,7 +85,7 @@ for job in $(jobs -p); do wait "$job" || FAIL=1; done
 say "Link and bundle"
 BUNDLE="$OUT/OB12.component"
 mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
-"$CXX" $ARCH -bundle -o "$BUNDLE/Contents/MacOS/OB12" "$OUT"/obj/*.o \
+"$CXX" $ARCH -bundle -o "$BUNDLE/Contents/MacOS/OB12" "$OUT"/obj/*.o "$OUT/au_main.o" \
     -framework AudioToolbox -framework CoreAudio -framework AppKit -framework Foundation \
     -framework CoreFoundation -framework CoreGraphics \
     -Wl,-exported_symbol,_OB12AUFactory -Wl,-dead_strip
@@ -93,6 +97,27 @@ codesign --force --sign "${OB12_SIGN:--}" ${OB12_SIGN:+--options runtime --times
 codesign --verify --strict "$BUNDLE" && echo "signed: ${OB12_SIGN:-ad hoc}"
 lipo -info "$BUNDLE/Contents/MacOS/OB12"
 
+say "Standalone app"
+APP="$OUT/OB-12.app"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+"$CXX" $ARCH -o "$APP/Contents/MacOS/OB12" "$OUT"/obj/*.o "$OUT/app_main.o" \
+    -framework AudioToolbox -framework CoreAudio -framework CoreMIDI -framework AppKit -framework Foundation \
+    -framework CoreFoundation -framework CoreGraphics -Wl,-dead_strip
+sed -e "s/@VERSION@/$VERSION/g" "$HERE/app/Info.plist.in" > "$APP/Contents/Info.plist"
+printf 'APPL????' > "$APP/Contents/PkgInfo"
+# The icon: mac/app/icon_1024.png at every size macOS asks for.
+ICONSET="$OUT/OB12.iconset"
+mkdir -p "$ICONSET"
+for size in 16 32 128 256 512; do
+    sips -z $size $size "$HERE/app/icon_1024.png" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+    sips -z $((size * 2)) $((size * 2)) "$HERE/app/icon_1024.png" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/OB12.icns"
+ditto "$OUT/rom" "$APP/Contents/Resources/rom"
+rm -rf "$APP/Contents/Resources/rom/dsp"
+codesign --force --sign "${OB12_SIGN:--}" ${OB12_SIGN:+--options runtime --timestamp} "$APP"
+codesign --verify --strict "$APP" && echo "signed: ${OB12_SIGN:-ad hoc}"
+
 if [ $INSTALL = 1 ]; then
     say "Install for this user and validate"
     DEST="$HOME/Library/Audio/Plug-Ins/Components"
@@ -102,6 +127,11 @@ if [ $INSTALL = 1 ]; then
     killall -9 AudioComponentRegistrar 2>/dev/null || true
     sleep 2
     auval -v aumu Ob12 Tuth | tail -25
+    APPS=/Applications
+    [ -w "$APPS" ] || { APPS="$HOME/Applications"; mkdir -p "$APPS"; }
+    rm -rf "$APPS/OB-12.app"
+    ditto "$APP" "$APPS/OB-12.app"
+    echo "app: $APPS/OB-12.app"
 fi
 
 if [ $PKG = 1 ]; then
@@ -117,6 +147,14 @@ if [ $PKG = 1 ]; then
     pkgbuild --root "$STAGE" --component-plist "$OUT/components.plist" --scripts "$OUT/scripts" \
         --identifier com.tuth.ob12.au.component --version "$VERSION" --install-location / \
         "$OUT/OB12-component.pkg"
+    APPSTAGE="$OUT/approot"
+    mkdir -p "$APPSTAGE/Applications"
+    ditto "$APP" "$APPSTAGE/Applications/OB-12.app"
+    pkgbuild --analyze --root "$APPSTAGE" "$OUT/app.plist" >/dev/null
+    plutil -replace 0.BundleIsRelocatable -bool NO "$OUT/app.plist"
+    pkgbuild --root "$APPSTAGE" --component-plist "$OUT/app.plist" \
+        --identifier com.tuth.ob12.app --version "$VERSION" --install-location / \
+        "$OUT/OB12-app.pkg"
     sed -e "s/@VERSION@/$VERSION/g" "$HERE/pkg/distribution.xml" > "$OUT/distribution.xml"
     mkdir -p "$OUT/resources"
     cp "$HERE/pkg/welcome.html" "$OUT/resources/"

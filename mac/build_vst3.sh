@@ -68,7 +68,7 @@ PANEL="-fobjc-arc -DOB12_NO_AU_VIEW -DOB12_PANEL_CLASS=OB12_PanelView_VST3_0A00 
 "$CXX" $CXXFLAGS $CORE -c "$ROOT/src/tms57070/tms57070.cpp"                 -o "$OUT/obj/tms57070.o" &
 "$CXX" $CXXFLAGS $CORE -c "$ROOT/src/ob12_engine.cpp"                       -o "$OUT/obj/ob12_engine.o" &
 "$CXX" $CXXFLAGS $PLUG -c "$ROOT/src/ob12_vst3.cpp"                         -o "$OUT/obj/ob12_vst3.o" &
-"$CXX" $CXXFLAGS $PLUG -c "$ROOT/mac/ob12_vst3_mac.cpp"                     -o "$OUT/obj/ob12_vst3_mac.o" &
+"$CXX" $CXXFLAGS $PLUG -c "$ROOT/mac/ob12_shared.mm"                       -o "$OUT/obj/ob12_shared.o" &
 "$CXX" $CXXFLAGS $PLUG $PANEL -c "$ROOT/mac/panel_view_mac.mm"              -o "$OUT/obj/panel_view_mac.o" &
 "$CXX" $CXXFLAGS $PLUG -c "$SDKV/pluginterfaces/base/coreiids.cpp"          -o "$OUT/obj/coreiids.o" &
 "$CXX" $CXXFLAGS $PLUG -c "$SDKV/pluginterfaces/base/funknown.cpp"          -o "$OUT/obj/funknown.o" &

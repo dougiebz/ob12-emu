@@ -70,7 +70,7 @@ void live_audio_close() {
     wave = nullptr;
 }
 
-static HMIDIIN midi = nullptr;
+static std::vector<HMIDIIN> midis;
 static std::mutex midi_lock;
 static std::vector<uint8_t> midi_bytes;
 
@@ -92,8 +92,10 @@ const char* live_midi_name(int device) {
 }
 
 bool live_midi_open(int device) {
+    HMIDIIN midi = nullptr;
     if (midiInOpen(&midi, device, (DWORD_PTR)midi_in, 0, CALLBACK_FUNCTION) != MMSYSERR_NOERROR) return false;
     midiInStart(midi);
+    midis.push_back(midi);
     return true;
 }
 
@@ -108,8 +110,9 @@ int live_midi_read(uint8_t* bytes, int capacity) {
 }
 
 void live_midi_close() {
-    if (!midi) return;
-    midiInStop(midi);
-    midiInClose(midi);
-    midi = nullptr;
+    for (HMIDIIN midi : midis) {
+        midiInStop(midi);
+        midiInClose(midi);
+    }
+    midis.clear();
 }

@@ -12,6 +12,6 @@ void live_audio_close();
 
 int live_midi_devices();
 const char* live_midi_name(int device);
-bool live_midi_open(int device);
+bool live_midi_open(int device);  // may be called for several devices: all feed live_midi_read
 int live_midi_read(uint8_t* bytes, int capacity);  // complete short messages only
 void live_midi_close();

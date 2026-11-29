@@ -2,7 +2,7 @@
 // alone. One COM object is both component and, through a facet, edit controller.
 // The engine runs on its own thread and fills a ring; process() only reads from the ring.
 // Windows and macOS: the few system calls and the editor's window type differ, marked below.
-#include "ob12_instrument.h"
+#include "ob12_machine.h"
 #include "pluginterfaces/base/ipluginbase.h"
 #include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/gui/iplugview.h"

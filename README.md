@@ -6,7 +6,7 @@ Work on top of Tuth's emulator. This branch has all of it; the fixes and the dis
 as pull requests 4, 5 and 6.
 
 - **Formats:** CLAP on Windows and macOS, VST3 on macOS, beside the author's Windows VST3 and olivierfloury-eng's
-  macOS Audio Unit.
+  macOS Audio Unit and standalone app.
 - **Display and lamps:** Original, four OLED colors (green, amber, red, white) and LCD green.
 - **Panel colors:** Original, Modern dark, Light, Honeybee, Redline.
 - **Photo panel:** surface, knobs, slider caps and keys drawn from images in an optional `skin` folder beside the `rom`

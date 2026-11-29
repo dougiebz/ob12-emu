@@ -1,8 +1,10 @@
 // Standalone OB-12: the panel in a window, sound on the default device, notes from a MIDI input.
-// usage: ob12_player [MIDI input number]. OB12_ROM names the ROM folder, default "rom".
+// usage: ob12_player [MIDI input number]. OB12_ROM names the ROM folder, default "rom" beside the
+// program, else "rom" in the current folder.
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <objbase.h>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -12,6 +14,7 @@
 #include "live_io.h"
 #include "ob12_engine.h"
 #include "panel_view.h"
+#pragma comment(lib, "ole32.lib")
 
 static PanelView* view = nullptr;
 static float art_aspect = 3.75f;
@@ -30,8 +33,18 @@ static LRESULT CALLBACK frame_proc(HWND hwnd, UINT message, WPARAM wparam, LPARA
 
 int main(int argc, char** argv) {
     SetProcessDPIAware();
+    // The panel loads its skin images through WIC. COM is held here from first to last: the sound device
+    // opens and closes it on its own, and images released after that crashed.
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     const char* rom_env = getenv("OB12_ROM");
     std::string rom = rom_env ? rom_env : "rom";
+    if (!rom_env) {  // beside the program first: the panel looks for its skin folder beside the rom folder
+        char path[MAX_PATH] = {};
+        GetModuleFileNameA(nullptr, path, MAX_PATH);
+        std::string here = path;
+        here = here.substr(0, here.find_last_of("\\/"));
+        if (GetFileAttributesA((here + "\\rom\\12cpu152-CPU-v1.52-FINAL.bin").c_str()) != INVALID_FILE_ATTRIBUTES) rom = here + "\\rom";
+    }
     Engine engine(rom);
     view = new PanelView(engine, rom + "/panel.ob12p");
     art_aspect = view->aspect();
@@ -70,6 +83,7 @@ int main(int argc, char** argv) {
     HWND frame = CreateWindowW(L"OB12Player", L"OB-12", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40, 40, rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, wc.hInstance, nullptr);
     view->attach(frame);
     view->on_width_request([frame](int w) {
+        art_aspect = view->aspect();  // the keyboard section and the preferences page change the shape
         RECT r = {0, 0, w, (int)(w / art_aspect)};
         AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
         SetWindowPos(frame, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER);
@@ -85,5 +99,6 @@ int main(int argc, char** argv) {
     live_midi_close();
     live_audio_close();
     delete view;
+    CoUninitialize();
     return 0;
 }

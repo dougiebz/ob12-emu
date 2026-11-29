@@ -549,6 +549,13 @@ void Engine::forget_flash() {
     impl->input_waiting = true;
 }
 
+bool Engine::read_flash(uint32_t offset, uint8_t* out, size_t count) const {
+    const auto& flash = impl->m->flash;
+    if (offset > flash.size() || count > flash.size() - offset) return false;
+    memcpy(out, flash.data() + offset, count);
+    return true;
+}
+
 std::string Engine::read_sysex(const Engine::Path& path, std::vector<uint8_t>& out) {
     std::ifstream f(path, std::ios::binary);
     std::vector<uint8_t> b((std::istreambuf_iterator<char>(f)), {});

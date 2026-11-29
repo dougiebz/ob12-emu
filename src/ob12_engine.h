@@ -38,6 +38,9 @@ public:
     static std::string read_sysex(const Path& path, std::vector<uint8_t>& out);
     // Back to the factory memory: the stored flash is deleted and no longer written this session.
     void forget_flash();
+    // A copy of the Master's flash as the firmware last wrote it: count bytes from offset (0 to
+    // 1 MB). Read while the machine runs, so a write in progress may show half done; read again.
+    bool read_flash(uint32_t offset, uint8_t* out, size_t count) const;
     // MIDI OUT's system exclusive since the last take, as F0 ... F7 messages: a bulk dump from
     // SYSTEM, BULK DUMP lands here. With take, the bytes move into it and the store empties.
     size_t sysex_sent(std::vector<uint8_t>* take = nullptr);

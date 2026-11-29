@@ -4,6 +4,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <objbase.h>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -13,6 +14,7 @@
 #include "live_io.h"
 #include "ob12_engine.h"
 #include "panel_view.h"
+#pragma comment(lib, "ole32.lib")
 
 static PanelView* view = nullptr;
 static float art_aspect = 3.75f;
@@ -31,6 +33,9 @@ static LRESULT CALLBACK frame_proc(HWND hwnd, UINT message, WPARAM wparam, LPARA
 
 int main(int argc, char** argv) {
     SetProcessDPIAware();
+    // The panel loads its skin images through WIC. COM is held here from first to last: the sound device
+    // opens and closes it on its own, and images released after that crashed.
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     const char* rom_env = getenv("OB12_ROM");
     std::string rom = rom_env ? rom_env : "rom";
     if (!rom_env) {  // beside the program first: the panel looks for its skin folder beside the rom folder
@@ -94,5 +99,6 @@ int main(int argc, char** argv) {
     live_midi_close();
     live_audio_close();
     delete view;
+    CoUninitialize();
     return 0;
 }

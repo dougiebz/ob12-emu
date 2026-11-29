@@ -66,7 +66,7 @@ PANEL="-fobjc-arc -DOB12_NO_AU_VIEW -DOB12_PANEL_CLASS=OB12_PanelView_CLAP_0A00 
 "$CXX" $CXXFLAGS $CORE -c "$ROOT/src/tms57070/tms57070.cpp"                 -o "$OUT/obj/tms57070.o" &
 "$CXX" $CXXFLAGS $CORE -c "$ROOT/src/ob12_engine.cpp"                       -o "$OUT/obj/ob12_engine.o" &
 "$CXX" $CXXFLAGS $PLUG -c "$ROOT/src/ob12_clap.cpp"                         -o "$OUT/obj/ob12_clap.o" &
-"$CXX" $CXXFLAGS $PLUG -c "$ROOT/mac/ob12_vst3_mac.cpp"                     -o "$OUT/obj/ob12_bundle_mac.o" &   # the bundle's folders, the same for a .clap
+"$CXX" $CXXFLAGS $PLUG -c "$ROOT/mac/ob12_shared.mm"                       -o "$OUT/obj/ob12_shared.o" &
 "$CXX" $CXXFLAGS $PLUG $PANEL -c "$ROOT/mac/panel_view_mac.mm"              -o "$OUT/obj/panel_view_mac.o" &
 FAIL=0
 for job in $(jobs -p); do wait "$job" || FAIL=1; done

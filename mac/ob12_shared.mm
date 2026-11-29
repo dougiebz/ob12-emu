@@ -1,5 +1,5 @@
-// The VST3 bundle's folders on macOS, for src/ob12_vst3.cpp and the panel (see ob12_mac.h).
-// The Audio Unit has its own in ob12_au.mm; the two bundles are separate images.
+// What the Audio Unit, the app, the VST3 and the CLAP share outside the machine: where the user data and the
+// firmware are.
 #include <dlfcn.h>
 #include <sys/stat.h>
 #include <cstdlib>
@@ -8,10 +8,10 @@
 
 namespace {
 
-std::string bundle_path() {  // .../OB12.vst3
+std::string bundle_path() {  // .../OB12.component, .vst3, .clap or .../OB-12.app: the bundle this image is in
     Dl_info info;
     if (!dladdr((const void*)&bundle_path, &info) || !info.dli_fname) return "";
-    std::string binary = info.dli_fname;  // .../OB12.vst3/Contents/MacOS/OB12
+    std::string binary = info.dli_fname;  // .../Contents/MacOS/<executable>
     for (int i = 0; i < 3; i++) binary = binary.substr(0, binary.find_last_of('/'));
     return binary;
 }

@@ -1,6 +1,7 @@
-// Standalone OB-12: the panel in a window, sound on the default device, notes from a MIDI input.
-// usage: ob12_player [MIDI input number]. OB12_ROM names the ROM folder, default "rom" beside the
-// program, else "rom" in the current folder.
+// Standalone OB-12: the panel in a window, sound on the default device, notes from the MIDI inputs.
+// usage: ob12_player [MIDI input number]. Without a number every MIDI input is heard. OB12_ROM names
+// the ROM folder, default "rom" beside the program, else "rom" in the current folder.
+// A window program without a console; started from one with its output redirected, it still prints.
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -15,6 +16,7 @@
 #include "ob12_engine.h"
 #include "panel_view.h"
 #pragma comment(lib, "ole32.lib")
+#pragma comment(linker, "/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup")
 
 static PanelView* view = nullptr;
 static float art_aspect = 3.75f;
@@ -45,14 +47,29 @@ int main(int argc, char** argv) {
         here = here.substr(0, here.find_last_of("\\/"));
         if (GetFileAttributesA((here + "\\rom\\12cpu152-CPU-v1.52-FINAL.bin").c_str()) != INVALID_FILE_ATTRIBUTES) rom = here + "\\rom";
     }
+    if (GetFileAttributesA((rom + "\\12cpu152-CPU-v1.52-FINAL.bin").c_str()) == INVALID_FILE_ATTRIBUTES) {
+        MessageBoxA(nullptr, ("The firmware was not found in\n" + rom + "\n\nPut the decoded rom folder beside the program, or name it in OB12_ROM.").c_str(), "OB-12", MB_OK | MB_ICONERROR);
+        return 1;
+    }
     Engine engine(rom);
+    // The unit's memory, the one the plug-ins use: %LOCALAPPDATA%\OB12\flash.bin.
+    if (const char* base = getenv("LOCALAPPDATA")) {
+        std::string folder = std::string(base) + "\\OB12";
+        CreateDirectoryA(folder.c_str(), nullptr);
+        engine.set_flash_file(folder + "\\flash.bin");
+    }
     view = new PanelView(engine, rom + "/panel.ob12p");
     art_aspect = view->aspect();
 
-    if (!live_audio_open(6, 480, getenv("OB12_LIVE_SILENT") != nullptr)) { puts("no sound device"); return 1; }
+    if (!live_audio_open(6, 480, getenv("OB12_LIVE_SILENT") != nullptr)) {
+        puts("no sound device");
+        MessageBoxA(nullptr, "No sound device could be opened.", "OB-12", MB_OK | MB_ICONERROR);
+        return 1;
+    }
     bool midi = false;
     for (int d = 0; d < live_midi_devices(); d++) printf("MIDI in %d: %s\n", d, live_midi_name(d));
     if (argc > 1) midi = live_midi_open(atoi(argv[1]));
+    else for (int d = 0; d < live_midi_devices(); d++) midi = live_midi_open(d) || midi;
 
     std::atomic<bool> stop{false};
     std::thread audio([&]() {

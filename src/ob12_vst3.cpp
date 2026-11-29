@@ -4,7 +4,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <mmsystem.h>
-#include "ob12_instrument.h"
+#include "ob12_machine.h"
 #include "pluginterfaces/base/ipluginbase.h"
 #include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/gui/iplugview.h"

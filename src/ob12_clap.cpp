@@ -1,9 +1,9 @@
 // OB-12 CLAP instrument: stereo out, MIDI in, the panel as editor. Written against the CLAP headers
-// alone. The machine, its feeding thread and the ring are the VST3's (ob12_instrument.h); process()
+// alone. The machine, its feeding thread and the ring are the VST3's (ob12_machine.h); process()
 // only reads from the ring.
 #define NOMINMAX
 #include <windows.h>
-#include "ob12_instrument.h"
+#include "ob12_machine.h"
 #include "panel_about.h"
 #include "clap/clap.h"
 #include <algorithm>

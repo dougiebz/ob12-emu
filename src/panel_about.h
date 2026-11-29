@@ -11,8 +11,8 @@ struct PanelCredit {
 
 constexpr PanelCredit panel_credits[] = {
     {"Tuth", "github.com/Tuth", "The emulator: both CPUs and the five DSPs running the original firmware, the engine, the Windows VST3 and its panel."},
-    {"olivierfloury-eng", "github.com/olivierfloury-eng", "macOS: the Audio Unit and its installer, the Cocoa panel, the magnifier and the LCD window."},
-    {"dougiebz", "github.com/dougiebz", "macOS VST3; display, lamp and panel colors; photo skin; preferences page; keyboard section; file checks; idle-host fix."},
+    {"olivierfloury-eng", "github.com/olivierfloury-eng", "macOS: the Audio Unit, the standalone app and their installer, the Cocoa panel, the magnifier, the LCD window and the program browser."},
+    {"dougiebz", "github.com/dougiebz", "CLAP; macOS VST3; display, lamp and panel colors; photo skin; preferences page; keyboard section; file checks; idle-host fix."},
     {"R. Belmont", "github.com/mamedev/mame", "The F2MC-16 CPU core, from MAME (BSD-3-Clause)."},
     {"Adafruit Industries", "github.com/adafruit/Adafruit-GFX-Library", "The 5x7 display glyphs, from the Adafruit GFX Library (BSD)."},
     {"License", "github.com/Tuth/ob12-emu", "GPL-3.0; the third-party parts keep their own. Not affiliated with Viscount or with the owners of the Oberheim name."},

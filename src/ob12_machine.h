@@ -29,7 +29,22 @@ inline std::string rom_folder() {
     here = here.substr(0, here.find_last_of("\\/"));
     std::string beside = here + "\\rom";
     if (GetFileAttributesA((beside + "\\12cpu152-CPU-v1.52-FINAL.bin").c_str()) != INVALID_FILE_ATTRIBUTES) return beside;
+    // One copy for the VST3, the CLAP and the player: %LOCALAPPDATA%\OB12\rom, with skin beside it.
+    if (const char* base = getenv("LOCALAPPDATA")) {
+        std::string shared = std::string(base) + "\\OB12\\rom";
+        if (GetFileAttributesA((shared + "\\12cpu152-CPU-v1.52-FINAL.bin").c_str()) != INVALID_FILE_ATTRIBUTES) return shared;
+    }
     return "F:\\Claude\\OB-12\\rom";
+}
+
+// No firmware: said once in a process, when the host asks for the editor.
+inline void firmware_notice() {
+    static std::atomic<bool> said{false};
+    if (said.exchange(true)) return;
+    const char* base = getenv("LOCALAPPDATA");
+    std::string place = base ? std::string(base) + "\\OB12\\rom" : std::string("a folder named rom beside the plug-in");
+    MessageBoxA(nullptr, ("The firmware was not found.\n\nPut the rom folder here and load the plug-in again:\n" + place).c_str(),
+                "OB-12", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
 }
 
 // The analog output channel of the main board (service manual, "OUTPUT STEREO CHANNEL" and "ANALOG

@@ -262,7 +262,7 @@ bool gui_create(const clap_plugin_t* plugin, const char* api, bool is_floating) 
     Plugin& p = self(plugin);
     if (!gui_is_api_supported(plugin, api, is_floating) || p.view) return false;
     Instrument* inst = p.ensure();
-    if (!inst) return false;
+    if (!inst) { firmware_notice(); return false; }
     p.view.reset(new PanelView(*inst->engine, rom_folder() + "\\panel.ob12p"));
     p.width = (uint32_t)load_editor_width();
     p.height = p.height_for(p.width);

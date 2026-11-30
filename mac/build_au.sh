@@ -2,13 +2,15 @@
 # OB-12 for macOS (universal arm64 + x86_64): the Audio Unit (AUv2), the standalone app, and one
 # .pkg installer for both.
 #
-# usage: mac/build_au.sh <rom folder> [--install] [--no-pkg]
+# usage: mac/build_au.sh <rom folder> [--install] [--no-pkg] [--no-rom]
 #
 #   <rom folder>  the decoded firmware: the "rom" folder of the Windows release bundle
 #                 (OB12.vst3/Contents/x86_64-win/rom), or one made with tools/ob12_sysex.py.
 #   --install     also copy the component to ~/Library/Audio/Plug-Ins/Components and run auval,
 #                 and the app to /Applications (~/Applications if that is not writable).
 #   --no-pkg      skip the installer.
+#   --no-rom      leave the firmware out of the bundle: the instrument then reads it from
+#                 ~/Library/Application Support/OB12/rom.
 #
 # Needs only the Command Line Tools (xcode-select --install): clang, python3, codesign, pkgbuild.
 # Optional: OB12_SIGN="Developer ID Application: ..." and OB12_INSTALLER_SIGN="Developer ID
@@ -24,15 +26,17 @@ ROOT="$(cd "$HERE/.." && pwd)"
 OUT="$ROOT/build/mac"
 INSTALL=0
 PKG=1
+ROM=1
 ROM_IN=""
 for arg in "$@"; do
     case "$arg" in
         --install) INSTALL=1 ;;
         --no-pkg) PKG=0 ;;
+        --no-rom) ROM=0 ;;
         *) ROM_IN="$arg" ;;
     esac
 done
-if [ -z "$ROM_IN" ]; then echo "usage: mac/build_au.sh <rom folder> [--install] [--no-pkg]"; exit 1; fi
+if [ -z "$ROM_IN" ]; then echo "usage: mac/build_au.sh <rom folder> [--install] [--no-pkg] [--no-rom]"; exit 1; fi
 ROM_IN="$(cd "$ROM_IN" && pwd)"
 
 say() { printf '\n== %s\n' "$*"; }
@@ -91,8 +95,10 @@ mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
     -Wl,-exported_symbol,_OB12AUFactory -Wl,-dead_strip
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@VERSION_INT@/$VERSION_INT/g" "$HERE/Info.plist.in" > "$BUNDLE/Contents/Info.plist"
 printf 'BNDL????' > "$BUNDLE/Contents/PkgInfo"
-ditto "$OUT/rom" "$BUNDLE/Contents/Resources/rom"
-rm -rf "$BUNDLE/Contents/Resources/rom/dsp"   # the build's input only; the engine reads the firmware
+if [ "$ROM" = 1 ]; then
+    ditto "$OUT/rom" "$BUNDLE/Contents/Resources/rom"
+    rm -rf "$BUNDLE/Contents/Resources/rom/dsp"   # the build's input only; the engine reads the firmware
+fi
 codesign --force --sign "${OB12_SIGN:--}" ${OB12_SIGN:+--options runtime --timestamp} "$BUNDLE"
 codesign --verify --strict "$BUNDLE" && echo "signed: ${OB12_SIGN:-ad hoc}"
 lipo -info "$BUNDLE/Contents/MacOS/OB12"
@@ -113,8 +119,10 @@ for size in 16 32 128 256 512; do
     sips -z $((size * 2)) $((size * 2)) "$HERE/app/icon_1024.png" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/OB12.icns"
-ditto "$OUT/rom" "$APP/Contents/Resources/rom"
-rm -rf "$APP/Contents/Resources/rom/dsp"
+if [ "$ROM" = 1 ]; then
+    ditto "$OUT/rom" "$APP/Contents/Resources/rom"
+    rm -rf "$APP/Contents/Resources/rom/dsp"
+fi
 codesign --force --sign "${OB12_SIGN:--}" ${OB12_SIGN:+--options runtime --timestamp} "$APP"
 codesign --verify --strict "$APP" && echo "signed: ${OB12_SIGN:-ad hoc}"
 

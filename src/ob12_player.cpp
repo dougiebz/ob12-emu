@@ -1,6 +1,6 @@
 // Standalone OB-12: the panel in a window, sound on the default device, notes from the MIDI inputs.
 // usage: ob12_player [MIDI input number]. Without a number every MIDI input is heard. OB12_ROM names
-// the ROM folder, default "rom" beside the program, else "rom" in the current folder.
+// the ROM folder, default "rom" beside the program, else "rom" in the current folder, else %LOCALAPPDATA%/OB12/rom.
 // A window program without a console; started from one with its output redirected, it still prints.
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -46,9 +46,11 @@ int main(int argc, char** argv) {
         std::string here = path;
         here = here.substr(0, here.find_last_of("\\/"));
         if (GetFileAttributesA((here + "\\rom\\12cpu152-CPU-v1.52-FINAL.bin").c_str()) != INVALID_FILE_ATTRIBUTES) rom = here + "\\rom";
+        else if (GetFileAttributesA("rom\\12cpu152-CPU-v1.52-FINAL.bin") == INVALID_FILE_ATTRIBUTES)
+            if (const char* base = getenv("LOCALAPPDATA")) rom = std::string(base) + "\\OB12\\rom";  // the plug-ins' shared copy
     }
     if (GetFileAttributesA((rom + "\\12cpu152-CPU-v1.52-FINAL.bin").c_str()) == INVALID_FILE_ATTRIBUTES) {
-        MessageBoxA(nullptr, ("The firmware was not found in\n" + rom + "\n\nPut the decoded rom folder beside the program, or name it in OB12_ROM.").c_str(), "OB-12", MB_OK | MB_ICONERROR);
+        MessageBoxA(nullptr, ("The firmware was not found.\n\nPut the rom folder here and start the program again:\n" + rom).c_str(), "OB-12", MB_OK | MB_ICONERROR);
         return 1;
     }
     Engine engine(rom);

@@ -1,11 +1,13 @@
 #!/bin/bash
 # OB-12 CLAP instrument for macOS (universal arm64 + x86_64): src/ob12_clap.cpp with the Cocoa panel.
 #
-# usage: OB12_CLAPSDK=<clap folder> mac/build_clap.sh <rom folder> [--install]
+# usage: OB12_CLAPSDK=<clap folder> mac/build_clap.sh <rom folder> [--install] [--no-rom]
 #
 #   <rom folder>  the decoded firmware, as for mac/build_au.sh.
 #   OB12_CLAPSDK  a copy of the CLAP headers (github.com/free-audio/clap, MIT), as for tools/build_clap.bat.
 #   --install     also copy the bundle to ~/Library/Audio/Plug-Ins/CLAP.
+#   --no-rom      leave the firmware out of the bundle: the instrument then reads it from
+#                 ~/Library/Application Support/OB12/rom.
 #
 # Needs only the Command Line Tools. Optional: OB12_SIGN="Developer ID Application: ..." to sign
 # for other Macs; without it the bundle is signed ad hoc, which is what this Mac needs to load it.
@@ -17,14 +19,16 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 OUT="$ROOT/build/mac-clap"
 INSTALL=0
+ROM=1
 ROM_IN=""
 for arg in "$@"; do
     case "$arg" in
         --install) INSTALL=1 ;;
+        --no-rom) ROM=0 ;;
         *) ROM_IN="$arg" ;;
     esac
 done
-if [ -z "$ROM_IN" ]; then echo "usage: OB12_CLAPSDK=<clap folder> mac/build_clap.sh <rom folder> [--install]"; exit 1; fi
+if [ -z "$ROM_IN" ]; then echo "usage: OB12_CLAPSDK=<clap folder> mac/build_clap.sh <rom folder> [--install] [--no-rom]"; exit 1; fi
 ROM_IN="$(cd "$ROM_IN" && pwd)"
 SDKC="${OB12_CLAPSDK:-}"
 [ -n "$SDKC" ] && [ -f "$SDKC/include/clap/clap.h" ] || { echo "set OB12_CLAPSDK to a copy of the CLAP headers (missing: include/clap/clap.h)"; exit 1; }
@@ -81,8 +85,10 @@ mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
     -Wl,-dead_strip
 sed -e "s/@VERSION@/$VERSION/g" "$HERE/Info.clap.plist.in" > "$BUNDLE/Contents/Info.plist"
 printf 'BNDL????' > "$BUNDLE/Contents/PkgInfo"
-ditto "$OUT/rom" "$BUNDLE/Contents/Resources/rom"
-rm -rf "$BUNDLE/Contents/Resources/rom/dsp"   # the build's input only; the engine reads the firmware
+if [ "$ROM" = 1 ]; then
+    ditto "$OUT/rom" "$BUNDLE/Contents/Resources/rom"
+    rm -rf "$BUNDLE/Contents/Resources/rom/dsp"   # the build's input only; the engine reads the firmware
+fi
 codesign --force --sign "${OB12_SIGN:--}" ${OB12_SIGN:+--options runtime --timestamp} "$BUNDLE"
 codesign --verify --strict "$BUNDLE" && echo "signed: ${OB12_SIGN:-ad hoc}"
 lipo -info "$BUNDLE/Contents/MacOS/OB12"

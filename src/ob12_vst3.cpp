@@ -382,6 +382,7 @@ IPlugView* PLUGIN_API Facet::createView(FIDString name) {
     trace("createView %s", name ? name : "(null)");
     if (strcmp(name, ViewType::kEditor)) return nullptr;
     Instrument* inst = plugin.ensure();
+    if (!inst) firmware_notice();
     Editor* editor = inst ? new Editor(plugin, *inst->engine) : nullptr;
     trace("createView -> editor %p", editor);
     return editor;

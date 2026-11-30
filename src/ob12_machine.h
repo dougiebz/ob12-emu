@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <mmsystem.h>
 #else
+#include <CoreFoundation/CoreFoundation.h>
 #include <pthread.h>
 #include <sys/qos.h>
 #include <sys/stat.h>
@@ -53,7 +54,21 @@ inline std::string rom_folder() {
     here = here.substr(0, here.find_last_of("\\/"));
     std::string beside = here + "\\rom";
     if (file_exists(beside + "\\12cpu152-CPU-v1.52-FINAL.bin")) return beside;
+    // One copy for the VST3, the CLAP and the player: %LOCALAPPDATA%\OB12\rom, with skin beside it.
+    if (const char* base = getenv("LOCALAPPDATA")) {
+        std::string shared = std::string(base) + "\\OB12\\rom";
+        if (file_exists(shared + "\\12cpu152-CPU-v1.52-FINAL.bin")) return shared;
+    }
     return "F:\\Claude\\OB-12\\rom";
+}
+// No firmware: said once in a process, when the host asks for the editor.
+inline void firmware_notice() {
+    static std::atomic<bool> said{false};
+    if (said.exchange(true)) return;
+    const char* base = getenv("LOCALAPPDATA");
+    std::string place = base ? std::string(base) + "\\OB12\\rom" : std::string("a folder named rom beside the plug-in");
+    MessageBoxA(nullptr, ("The firmware was not found.\n\nPut the rom folder here and load the plug-in again:\n" + place).c_str(),
+                "OB-12", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
 }
 #else
 inline const char* const sep = "/";
@@ -62,6 +77,13 @@ inline void sleep_1ms() { usleep(1000); }
 // ~/Library/Application Support/OB12, and the rom folder inside the bundle: see mac/ob12_mac.h.
 inline std::string user_folder(bool make) { return ob12mac::support_folder(make); }
 inline std::string rom_folder() { return ob12mac::rom_folder(); }
+// No firmware: said once in a process, when the host asks for the editor. The call does not wait.
+inline void firmware_notice() {
+    static std::atomic<bool> said{false};
+    if (said.exchange(true)) return;
+    CFUserNotificationDisplayNotice(0, kCFUserNotificationCautionAlertLevel, nullptr, nullptr, nullptr, CFSTR("OB-12"),
+        CFSTR("The firmware was not found.\n\nPut the rom folder in ~/Library/Application Support/OB12/rom and load the plug-in again."), nullptr);
+}
 #endif
 
 // The analog output channel of the main board (service manual, "OUTPUT STEREO CHANNEL" and "ANALOG

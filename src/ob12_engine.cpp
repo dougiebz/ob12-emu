@@ -130,6 +130,7 @@ struct Host {
 }  // namespace
 
 struct Engine::Impl {
+    std::atomic<uint64_t> notes_held[2] = {{0}, {0}};  // a bit per MIDI note, see Engine::note_held
     master::Master* m = nullptr;
     slave::Slave* s = nullptr;
     Host host[5];
@@ -634,10 +635,23 @@ void Engine::run(int32_t* frames, int n) {
 }
 
 void Engine::midi(const uint8_t* bytes, int count) {
+    // Which notes are held, for a keyboard display only: whole channel messages, as the callers send them.
+    for (int i = 0; count && bytes[0] != 0xf0 && i < count;) {
+        int kind = bytes[i] & 0xf0, length = kind == 0xc0 || kind == 0xd0 ? 2 : 3;
+        if (kind < 0x80 || kind == 0xf0 || i + length > count) break;
+        int n = bytes[i + 1] & 127;
+        std::atomic<uint64_t>& half = impl->notes_held[n >> 6];
+        if (kind == 0x90 && bytes[i + 2]) half |= 1ull << (n & 63);
+        else if (kind == 0x80 || kind == 0x90) half &= ~(1ull << (n & 63));
+        else if (kind == 0xb0 && (n == 120 || n == 123)) { impl->notes_held[0] = 0; impl->notes_held[1] = 0; }
+        i += length;
+    }
     std::lock_guard<std::mutex> hold(impl->input_lock);
     impl->midi_bytes.insert(impl->midi_bytes.end(), bytes, bytes + count);
     impl->input_waiting = true;
 }
+
+bool Engine::note_held(int note) const { return note >= 0 && note < 128 && (impl->notes_held[note >> 6] >> (note & 63) & 1); }
 
 void Engine::set_pot(int channel, int mux, int value) {
     std::lock_guard<std::mutex> hold(impl->input_lock);

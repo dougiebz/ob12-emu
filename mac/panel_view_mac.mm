@@ -919,7 +919,7 @@ struct PanelArt {
         bool changed = false;
         if (kb_frozen) return false;
         for (int n = 36; n <= 84; n++) {
-            float t = std::max(0.f, std::min(1.f, kb_travel[n] + (kb_note == n ? 0.125f : -0.125f)));
+            float t = std::max(0.f, std::min(1.f, kb_travel[n] + (kb_note == n || engine.note_held(n) ? 0.125f : -0.125f)));
             if (t != kb_travel[n]) { kb_travel[n] = t; changed = true; }
         }
         return changed;

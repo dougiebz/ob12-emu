@@ -1243,7 +1243,7 @@ struct PanelView::Impl {
         float step = kb_frozen ? 0 : std::min(0.5f, (float)(now - kb_tick) / 120.f);
         kb_tick = now;
         for (int n = 36; n <= 84; n++)
-            kb_travel[n] = std::max(0.f, std::min(1.f, kb_travel[n] + (kb_note == n ? step : -step)));
+            kb_travel[n] = std::max(0.f, std::min(1.f, kb_travel[n] + (kb_note == n || engine.note_held(n) ? step : -step)));
         // A key has three pictures: at rest, half way down, down. Between two of them it is the upper
         // one with the lower one faded over it; without the middle picture, between the outer two.
         // Neighbouring keys take different pictures where the skin has more than one of a key.

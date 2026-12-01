@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -843,7 +844,7 @@ struct PanelArt {
     // keys, C2 to C6. The keys and the wheels go to the Master's MIDI input on channel 1, as a
     // keyboard on MIDI IN would. Frame units from the view's left edge; the panel ends at 687.
     int kb_note = -1;         // the key held by the mouse, a MIDI note
-    float kb_travel[128] = {};  // how far down each key is drawn, 0 to 1: about an eighth of a second each way
+    float kb_travel[128] = {};  // how far down each key is drawn, 0 to 1: about 45 ms each way
     bool kb_frozen = false;     // study: the travel stays as a shot set it
     int wheel_drag = 0;       // 1 pitch, 2 modulation
     float pitch_pos = 0;      // -1 to 1, springs back
@@ -913,16 +914,25 @@ struct PanelArt {
         if (wheel_drag == 1) { pitch_pos = 0; send_wheels(1); }
         wheel_drag = 0;
     }
-    // A key goes down and comes up in about an eighth of a second, through its half way picture.
-    // Asked by the clock, 60 times a second; true: redraw.
-    bool step_keys() {
-        bool changed = false;
-        if (kb_frozen) return false;
-        for (int n = 36; n <= 84; n++) {
-            float t = std::max(0.f, std::min(1.f, kb_travel[n] + (kb_note == n || engine.note_held(n) ? 0.125f : -0.125f)));
-            if (t != kb_travel[n]) { kb_travel[n] = t; changed = true; }
-        }
-        return changed;
+    // A key goes down and comes up in about 45 ms by the clock, through its half way picture.
+    // Asked 60 times a second; returns what to redraw, view units: the keys that moved and their
+    // neighbours (a key going down shades them), or CGRectNull.
+    std::chrono::steady_clock::time_point kb_clock{};
+    CGRect step_keys() {
+        CGRect moved = CGRectNull;
+        auto now = std::chrono::steady_clock::now();
+        float step = std::min(1.f, std::chrono::duration<float>(now - kb_clock).count() / 0.045f);
+        kb_clock = now;
+        if (kb_frozen) return moved;
+        const float s = sx(), ww = (kx1 - kx0) / 29;
+        for (int w = 0; w < 29; w++)
+            for (int n = white_note(w); n <= white_note(w) + (sharp_after(w) ? 1 : 0); n++) {
+                float t = std::max(0.f, std::min(1.f, kb_travel[n] + (kb_note == n || engine.note_held(n) ? step : -step)));
+                if (t == kb_travel[n]) continue;
+                kb_travel[n] = t;
+                moved = CGRectUnion(moved, CGRectMake((kx0 + (w - 1) * ww) * s, (ky0 - 16) * s, 4 * ww * s, (ky1 - ky0 + 32) * s));
+            }
+        return moved;
     }
 
     void draw_bottom(CGContextRef c, CGRect visible, float backing) {
@@ -1814,7 +1824,10 @@ struct Canvas {
             CGColorSpaceRelease(space);
             if (!bitmap) return;
             pw = w; ph = h;
-            dirty = b;  // a new bitmap: all of it
+            // A new bitmap: all of it is drawn. This call reaches the screen only inside its own dirty
+            // rectangle, so when that is less than the view, the whole view is asked for once more.
+            if (!NSContainsRect(dirty, b)) dispatch_async(dispatch_get_main_queue(), ^{ [view setNeedsDisplay:YES]; });
+            dirty = b;
         }
         // The dirty part on whole pixels: drawn, then copied, exactly.
         long x0 = std::max(0L, (long)floor(NSMinX(dirty) * bk)), y0 = std::max(0L, (long)floor(NSMinY(dirty) * bk));
@@ -2494,7 +2507,8 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     int changed = _art->settings_changed();
     if (changed) _dirty = YES;
     if (changed & 2) [self fitWidth:_art->width];  // the view grows or shrinks by the keyboard section
-    if (_art->step_keys()) _partDirty = CGRectUnion(_partDirty, _art->bottom_rect());
+    CGRect keys = _art->step_keys();
+    if (!CGRectIsNull(keys)) _partDirty = CGRectUnion(_partDirty, keys);
     _tick++;
     [self pressKeys];
     if (_browser && _tick % 6 == 0) [self refreshBrowser];
@@ -2565,6 +2579,7 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     _art->height = std::max(8, (int)size.height - strip_height);
     _art->art_backing = 0;  // the art is drawn again at the new size
     [self placeStrip];
+    [self setNeedsDisplay:YES];  // a host that resizes the view may not ask for it
 }
 
 - (void)placeStrip {
@@ -2723,6 +2738,7 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     }
     if (!self.window) [self closeLCDForGood:YES];
     else if (_lcdWanted && !_lcdWindow) [self openLCD];
+    if (self.window) [self setNeedsDisplay:YES];
 }
 
 - (void)updateTrackingAreas {

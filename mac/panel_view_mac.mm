@@ -2403,6 +2403,8 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     id _activationObserver;
     BOOL _dirty;          // something changed: the next frame redraws the whole panel
     long _tick;
+    BOOL _wasShown;       // the view was on screen at the last tick
+    long _shownAt;        // the tick it came back on screen
     CGRect _lastLoupe;    // where the magnifier is drawn, with its shadow (empty: nowhere)
     CGPoint _loupeAt;     // its centre, decided by the clock
     CGRect _partDirty;    // controls that moved since the last frame (null: none)
@@ -2510,6 +2512,14 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     CGRect keys = _art->step_keys();
     if (!CGRectIsNull(keys)) _partDirty = CGRectUnion(_partDirty, keys);
     _tick++;
+    // Back on screen after the host hid the window, another window covered it or the app was left and
+    // come back to: the system can show the view without asking it to draw, and only the pieces that
+    // change (the lamps) would appear, the rest staying blank (seen in Ableton Live). So the whole view
+    // is drawn when it comes back, twice more shortly after, and once a second while it is shown.
+    BOOL shown = self.window && self.window.isVisible && (self.window.occlusionState & NSWindowOcclusionStateVisible) && !self.isHiddenOrHasHiddenAncestor;
+    if (shown && !_wasShown) _shownAt = _tick;
+    _wasShown = shown;
+    if (shown && (_tick == _shownAt || _tick == _shownAt + 6 || _tick == _shownAt + 30 || _tick % 60 == 0)) _dirty = YES;
     [self pressKeys];
     if (_browser && _tick % 6 == 0) [self refreshBrowser];
     bool lcd = _art->poll_lcd();

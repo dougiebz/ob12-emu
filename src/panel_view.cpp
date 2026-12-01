@@ -1107,7 +1107,7 @@ struct PanelView::Impl {
     // keyboard on MIDI IN would. Frame units from the window's left edge; the panel ends at 687.
     bool bottom_shown = false;
     int kb_note = -1;         // the key held by the mouse, a MIDI note
-    float kb_travel[128] = {};  // how far down each key is drawn, 0 to 1: about an eighth of a second each way
+    float kb_travel[128] = {};  // how far down each key is drawn, 0 to 1: about 45 ms each way
     ULONGLONG kb_tick = 0;      // when the travel was last moved on
     bool kb_frozen = false;     // study: the travel stays as a shot set it
     int wheel_drag = 0;       // 1 pitch, 2 modulation
@@ -1238,9 +1238,9 @@ struct PanelView::Impl {
         brush->SetColor(color(0xff0b0b0d));
         target->FillRectangle(rect(kx0 - 6, by1, kx1 + 6, ky1), brush);
         const bool photo_keys = keys_ready();
-        // A key goes down and comes up in about an eighth of a second, through its half way picture.
+        // A key goes down and comes up in about 45 ms, through its half way picture.
         ULONGLONG now = GetTickCount64();
-        float step = kb_frozen ? 0 : std::min(0.5f, (float)(now - kb_tick) / 120.f);
+        float step = kb_frozen ? 0 : std::min(1.f, (float)(now - kb_tick) / 45.f);
         kb_tick = now;
         for (int n = 36; n <= 84; n++)
             kb_travel[n] = std::max(0.f, std::min(1.f, kb_travel[n] + (kb_note == n || engine.note_held(n) ? step : -step)));

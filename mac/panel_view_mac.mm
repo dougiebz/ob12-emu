@@ -2428,6 +2428,7 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     NSButton* _lcdButton;
     NSSegmentedControl* _programStep;  // previous / next program: one detent of the data dial
     NSButton* _browserButton;
+    NSButton* _settingsButton;  // the preferences page, beside the program buttons
     OB12_BROWSER_CLASS* _browser;
     std::vector<std::pair<int, int>> _keys;  // keypad presses still to make: (bar, bit)
     int _nextProgram;                        // asked for while the last was still being typed
@@ -2519,6 +2520,16 @@ static const CGFloat browser_bar = 34, browser_head = 18;
         _browserButton.toolTip = @"All 256 programs: click one to try it, double-click to load it and close the list.";
         [_browserButton sizeToFit];
         [self addSubview:_browserButton];
+        NSImage* gear = [NSImage imageWithSystemSymbolName:@"gearshape" accessibilityDescription:@"Settings"];
+        _settingsButton = [NSButton buttonWithTitle:@"Settings" image:gear target:self action:@selector(togglePrefs:)];
+        _settingsButton.bezelStyle = NSBezelStyleRounded;
+        _settingsButton.controlSize = NSControlSizeSmall;
+        _settingsButton.font = _loupeButton.font;
+        _settingsButton.imagePosition = NSImageLeading;
+        _settingsButton.appearance = _loupeButton.appearance;
+        _settingsButton.toolTip = @"Panel, display, output gain, size, keyboard section, host tempo, files and memory.";
+        [_settingsButton sizeToFit];
+        [self addSubview:_settingsButton];
         _zoomPick = [NSSegmentedControl segmentedControlWithLabels:@[@"×1.5", @"×2", @"×2.5"] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(zoomPicked:)];
         _sizePick = [NSSegmentedControl segmentedControlWithLabels:@[@"3 cm", @"3.5 cm", @"4 cm", @"5 cm"] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(sizePicked:)];
         for (NSSegmentedControl* pick in @[_zoomPick, _sizePick]) {
@@ -2654,6 +2665,10 @@ static const CGFloat browser_bar = 34, browser_head = 18;
         if (_browserButton) {
             NSSize q = _browserButton.frame.size;
             [_browserButton setFrameOrigin:NSMakePoint(NSMinX(_programStep.frame) - q.width - 8, _art->height + (strip_height - q.height) / 2)];
+        }
+        if (_settingsButton) {
+            NSSize q = _settingsButton.frame.size;
+            [_settingsButton setFrameOrigin:NSMakePoint(NSMinX((_browserButton ?: _programStep).frame) - q.width - 8, _art->height + (strip_height - q.height) / 2)];
         }
     }
     if (_browser) _browser.frame = NSMakeRect(0, 0, _art->width, _art->height);
@@ -2930,7 +2945,7 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     NSSize size = [hint sizeWithAttributes:attrs];
     CGFloat x = NSMaxX((_sizePick ?: _lcdButton ?: _loupeButton).frame) + 12;
     // Only when it fits before the program buttons.
-    if (!_programStep || x + size.width + 12 <= NSMinX((_browserButton ?: _programStep).frame))
+    if (!_programStep || x + size.width + 12 <= NSMinX((_settingsButton ?: _browserButton ?: _programStep).frame))
         [hint drawAtPoint:NSMakePoint(x, _art->height + (strip_height - size.height) / 2) withAttributes:attrs];
 }
 

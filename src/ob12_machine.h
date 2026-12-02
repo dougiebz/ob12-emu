@@ -84,6 +84,23 @@ struct Instrument {
     double position = 0, step = 1;  // resampling, frames of 48 kHz per host frame
     float last[2] = {}, next[2] = {};
 
+    // The host's tempo goes to the unit as MIDI clock, 24 ticks to a quarter note; 0: no clock. The unit
+    // follows it where its SYSTEM, MIDI SYNC, RX CLOCK page says so (Arpeggio, Phrase Rec., Auto Morph:
+    // OFF as it comes, 1X to follow). The block runs a millisecond at a time, the machine's own step for
+    // taking input, so the ticks reach it evenly. A file host_clock.txt holding 0 in the user's folder
+    // turns the clock off.
+    std::atomic<float> host_tempo{0};
+    double clock_phase = 0;
+    bool clock_wanted = true;
+    void run_block(int32_t* block) {
+        float tempo = clock_wanted ? host_tempo.load(std::memory_order_relaxed) : 0;
+        if (tempo <= 0) { clock_phase = 0; engine->run(block, 240); return; }
+        for (int part = 0; part < 5; part++) {
+            clock_phase += 0.001 * tempo / 60 * 24;
+            while (clock_phase >= 1) { clock_phase -= 1; const uint8_t tick = 0xf8; engine->midi(&tick, 1); }
+            engine->run(block + part * 96, 48);
+        }
+    }
     bool start() {
         std::string rom = rom_folder();
         if (GetFileAttributesA((rom + "\\12cpu152-CPU-v1.52-FINAL.bin").c_str()) == INVALID_FILE_ATTRIBUTES) return false;
@@ -94,6 +111,13 @@ struct Instrument {
             std::string folder = std::string(base) + "\\OB12";
             CreateDirectoryA(folder.c_str(), nullptr);
             engine->set_flash_file(folder + "\\flash.bin");
+        }
+        {
+            const char* base = getenv("LOCALAPPDATA");
+            std::string folder = base ? std::string(base) + "\\OB12" : std::string();
+            int on = 1;
+            if (FILE* f = folder.empty() ? nullptr : fopen((folder + "\\host_clock.txt").c_str(), "r")) { if (fscanf(f, "%d", &on) != 1) on = 1; fclose(f); }
+            clock_wanted = on != 0;
         }
         feeder = std::thread([this]() {
             std::vector<int32_t> block(240 * 2);
@@ -113,13 +137,13 @@ struct Instrument {
                     clock::time_point now = clock::now();
                     if (taken != read_seen) { read_seen = taken; read_at = now; }
                     if (now - read_at < std::chrono::milliseconds(200)) { Sleep(1); continue; }
-                    engine->run(block.data(), 240);
+                    run_block(block.data());
                     while (!stop && clock::now() - now < std::chrono::milliseconds(5)) Sleep(1);
                     continue;
                 }
                 read_seen = taken;
                 read_at = clock::now();
-                engine->run(block.data(), 240);
+                run_block(block.data());
                 if (!ready) continue;
                 uint32_t w = written.load(std::memory_order_relaxed);
                 const float gain = PanelView::output_gain();  // the user's final gain, after the analog stage

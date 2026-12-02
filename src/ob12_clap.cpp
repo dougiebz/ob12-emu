@@ -53,11 +53,12 @@ struct Plugin {
     std::atomic<bool> offline{false};
     std::vector<float> scratch[2];  // for a host that hands over 64 bit buffers only
 
+    ProjectState project;  // see ob12_machine.h
     Instrument* ensure() {
         std::lock_guard<std::mutex> hold(instrument_lock);
         if (!instrument) {
             auto* fresh = new Instrument;
-            if (fresh->start()) instrument.reset(fresh);
+            if (fresh->start()) { instrument.reset(fresh); project.started(*fresh); }
             else delete fresh;
         }
         return instrument.get();
@@ -345,11 +346,41 @@ bool gui_hide(const clap_plugin_t*) { return true; }
 const clap_plugin_gui_t gui = {gui_is_api_supported, gui_get_preferred_api, gui_create, gui_destroy, gui_set_scale, gui_get_size, gui_can_resize,
                                gui_get_resize_hints, gui_adjust_size, gui_set_size, gui_set_parent, gui_set_transient, gui_suggest_title, gui_show, gui_hide};
 
+// The project's state is the machine as it stands: see ProjectState in ob12_machine.h.
+bool state_save(const clap_plugin_t* plugin, const clap_ostream_t* stream) {
+    Plugin& p = self(plugin);
+    std::vector<uint8_t> bytes;
+    Instrument* now;
+    { std::lock_guard<std::mutex> hold(p.instrument_lock); now = p.instrument.get(); }
+    p.project.get(now, bytes);
+    for (size_t at = 0; at < bytes.size();) {
+        int64_t wrote = stream->write(stream, bytes.data() + at, bytes.size() - at);
+        if (wrote <= 0) return false;
+        at += (size_t)wrote;
+    }
+    return true;
+}
+bool state_load(const clap_plugin_t* plugin, const clap_istream_t* stream) {
+    Plugin& p = self(plugin);
+    std::vector<uint8_t> bytes, chunk(1 << 16);
+    for (;;) {
+        int64_t got = stream->read(stream, chunk.data(), chunk.size());
+        if (got < 0) return false;
+        if (got == 0 || bytes.size() > (64u << 20)) break;
+        bytes.insert(bytes.end(), chunk.begin(), chunk.begin() + got);
+    }
+    std::lock_guard<std::mutex> hold(p.instrument_lock);
+    p.project.set(bytes.data(), bytes.size(), p.instrument.get());
+    return true;
+}
+const clap_plugin_state_t state = {state_save, state_load};
+
 const void* plugin_get_extension(const clap_plugin_t*, const char* id) {
     if (!strcmp(id, CLAP_EXT_AUDIO_PORTS)) return &audio_ports;
     if (!strcmp(id, CLAP_EXT_NOTE_PORTS)) return &note_ports;
     if (!strcmp(id, CLAP_EXT_RENDER)) return &render;
     if (!strcmp(id, CLAP_EXT_GUI)) return &gui;
+    if (!strcmp(id, CLAP_EXT_STATE)) return &state;
     return nullptr;
 }
 

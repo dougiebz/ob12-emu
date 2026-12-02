@@ -1,7 +1,8 @@
 // A machine snapshot as bytes. One walk over the state serves both ways: each part has a single
 // state(StateIO&) that names its values in order, and the StateIO either appends them or reads
-// them back. Values are taken as the bytes they are in memory, so a snapshot belongs to one build
-// layout: Engine::save_state stamps it and load_state refuses another.
+// them back. Values go as the bytes they are in memory, and only types that are the same size on every
+// system we build for go that way: a long goes through wide(). So a snapshot made on Windows is read on
+// macOS and the other way. Engine::save_state stamps the layout and load_state refuses another.
 #pragma once
 #include <cstdint>
 #include <cstring>
@@ -26,6 +27,12 @@ struct StateIO {
     template <typename T> void pod(T& value) {
         static_assert(std::is_trivially_copyable<T>::value, "plain values only");
         bytes(&value, sizeof value);
+    }
+    // A value whose type is not the same size everywhere (long): eight bytes in the snapshot.
+    template <typename T> void wide(T& value) {
+        int64_t w = (int64_t)value;
+        pod(w);
+        if (!out) value = (T)w;
     }
     // A buffer whose size is part of the machine (RAM, a display's memory): other code holds
     // pointers into it, so it is never resized here; another size is another machine.

@@ -83,6 +83,22 @@ int read_gain() {
     if (FILE* f = fopen(gain_file().c_str(), "r")) { if (fscanf(f, "%d", &db) != 1) db = 0; fclose(f); }
     return std::max(0, std::min(24, db));
 }
+// Follow the host's tempo, kept as the gain is: 0 or 1.
+std::atomic<int> host_clock_on{-1};  // -1: not read yet
+std::string host_clock_file() { return ob12mac::support_folder(true) + "/host_clock.txt"; }
+bool current_host_clock() {
+    int on = host_clock_on.load();
+    if (on < 0) {
+        on = 0;
+        if (FILE* f = fopen(host_clock_file().c_str(), "r")) { if (fscanf(f, "%d", &on) != 1) on = 0; fclose(f); }
+        host_clock_on = on = on != 0;
+    }
+    return on != 0;
+}
+void write_host_clock(bool on) {
+    host_clock_on = on;
+    if (FILE* f = fopen(host_clock_file().c_str(), "w")) { fprintf(f, "%d\n", (int)on); fclose(f); }
+}
 void write_gain(int db) {
     gain_db = db;
     if (FILE* f = fopen(gain_file().c_str(), "w")) { fprintf(f, "%d\n", db); fclose(f); }
@@ -1246,6 +1262,27 @@ struct PanelArt {
             text(head, @"KEYBOARD SECTION", rx + 22, cy + 2, 150, 12, on ? ink : dim);
             prefs_hits.push_back({box(rx - 4, cy - 4, 150, 22), 5, on ? 0 : 1});
         }
+        // Follow the host's tempo, beside it: the clock to the unit, and the unit set to follow.
+        {
+            const float cy = 172, cx = rx + 170;
+            bool on = current_host_clock();
+            set_fill(c, on ? accent : 0xff2f3136);
+            fill_round(c, box(cx, cy, 14, 14), 2.5f * u);
+            if (on) {
+                set_stroke(c, 0xff141518);
+                CGContextSetLineWidth(c, 1.8f * u);
+                CGContextMoveToPoint(c, (cx + 3.2f) * u, (cy + 7.4f) * u);
+                CGContextAddLineToPoint(c, (cx + 6) * u, (cy + 10.2f) * u);
+                CGContextAddLineToPoint(c, (cx + 11) * u, (cy + 3.8f) * u);
+                CGContextStrokePath(c);
+            } else {
+                set_stroke(c, 0xff5a5d65);
+                CGContextSetLineWidth(c, 1.f * u);
+                stroke_round(c, box(cx, cy, 14, 14), 2.5f * u);
+            }
+            text(head, @"FOLLOW HOST TEMPO", cx + 22, cy + 2, 160, 12, on ? ink : dim);
+            prefs_hits.push_back({box(cx - 4, cy - 4, 180, 22), 12, on ? 0 : 1});
+        }
 
         // The rest of the menu: files into and out of the unit's MIDI, its memory, and the about page.
         {
@@ -1288,6 +1325,7 @@ struct PanelArt {
         if (kind == 0) write_colours(value);
         else if (kind == 1) write_skin(value);
         else if (kind == 2) write_gain(value);
+        else if (kind == 12) { write_host_clock(value != 0); engine.follow_clock(value != 0); }
         else if (kind == 3) return value;
         else if (kind == 4) prefs_open = false;
         else if (kind == 5) { if (bottom_active()) bottom_up(); write_bottom(value != 0); }  // the clock gives the view its new height
@@ -1791,6 +1829,7 @@ int PanelView::output_gain_db() {
     return db;
 }
 float PanelView::output_gain() { return powf(10.f, output_gain_db() / 20.f); }
+bool PanelView::host_clock() { return current_host_clock(); }
 
 // ---------------------------------------------------------------- the LCD in a window of its own
 

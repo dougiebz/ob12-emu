@@ -126,13 +126,12 @@ struct Instrument {
     // The host's tempo goes to the unit as MIDI clock, 24 ticks to a quarter note; 0: no clock. The unit
     // follows it where its SYSTEM, MIDI SYNC, RX CLOCK page says so (Arpeggio, Phrase Rec., Auto Morph:
     // OFF as it comes, 1X to follow). The block runs a millisecond at a time, the machine's own step for
-    // taking input, so the ticks reach it evenly. A file host_clock.txt holding 0 in the user's folder
-    // turns the clock off.
+    // taking input, so the ticks reach it evenly. Only when the user has set "follow host tempo" on the
+    // preferences page (PanelView::host_clock), which also sets the unit's page.
     std::atomic<float> host_tempo{0};
     double clock_phase = 0;
-    bool clock_wanted = true;
     void run_block(int32_t* block) {
-        float tempo = clock_wanted ? host_tempo.load(std::memory_order_relaxed) : 0;
+        float tempo = PanelView::host_clock() ? host_tempo.load(std::memory_order_relaxed) : 0;
         if (tempo <= 0) { clock_phase = 0; engine->run(block, 240); return; }
         for (int part = 0; part < 5; part++) {
             clock_phase += 0.001 * tempo / 60 * 24;
@@ -150,11 +149,6 @@ struct Instrument {
         // The unit's memory, one for every project, as on a unit: flash.bin in the user folder.
         std::string folder = user_folder(true);
         if (!folder.empty()) engine->set_flash_file(folder + sep + "flash.bin");
-        {
-            int on = 1;
-            if (FILE* f = folder.empty() ? nullptr : fopen((folder + sep + "host_clock.txt").c_str(), "r")) { if (fscanf(f, "%d", &on) != 1) on = 1; fclose(f); }
-            clock_wanted = on != 0;
-        }
         feeder = std::thread([this]() {
 #ifdef __APPLE__
             pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);

@@ -292,6 +292,7 @@ struct Engine::Impl {
             sysex_left.store((int)sysex_queue.size(), std::memory_order_relaxed);
         }
         for (auto& e : key_events) {
+            if (e.bar >= 16) { m->tap_set(e.bar - 16, e.down); continue; }  // the tap tempo keys have lines of their own
             u8 bit = (u8)(1 << e.bit);
             if (e.down) m->key_live[e.bar] |= bit; else m->key_live[e.bar] &= ~bit;
         }

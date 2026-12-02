@@ -48,6 +48,10 @@ public:
     void set_pot(int channel, int mux, int value);       // ADC channel 0-7, mux 0-7, value 0-255
     void key(int bar, int bit, bool down);               // button bar 0-11, BUT bit 0-7; bar 16, 17: Arpeggio, Phrase tap tempo
     void turn(int detents);                              // data encoder
+    // The unit's own setting for incoming MIDI clock, made as a user makes it: SYSTEM, 3 (MIDI SYNC), F4
+    // (RX CLOCK), the dial down to OFF and, to follow, up five steps to 1X, for ARPEGGIO and for PHRASE
+    // REC., then PROGRAM to leave. It takes about seven seconds and shows on the display meanwhile.
+    void follow_clock(bool follow);
 
     // The whole machine as it stands between two run() calls, for a host's project: both CPUs with their
     // memory, the five DSPs with theirs, the display, the bytes under way between them. Not the flash:

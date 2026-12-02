@@ -327,10 +327,28 @@ struct Engine::Impl {
         memcpy(led_copy, m->led, sizeof led_copy);
     }
 
+    // Keys and dial steps played out in time, for follow_clock: one a millisecond at most, each
+    // followed by its wait. kind 0: key down, 1: key up, 2: dial.
+    struct MacroStep { int kind, a, b, wait_ms; };
+    std::deque<MacroStep> macro;
+    std::vector<MacroStep> pending_macro;  // under input_lock
+    int macro_wait = 0;
+    void macro_step() {  // every millisecond, before the inputs are taken
+        if (macro.empty()) return;
+        if (macro_wait > 0) { macro_wait--; return; }
+        MacroStep step = macro.front();
+        macro.pop_front();
+        macro_wait = step.wait_ms;
+        std::lock_guard<std::mutex> hold(input_lock);
+        if (step.kind == 2) turns += step.a; else key_events.push_back({step.a, step.b, step.kind == 0});
+        input_waiting = true;
+    }
+
     void take_inputs() {
         if (!input_waiting.exchange(false)) return;
         std::lock_guard<std::mutex> hold(input_lock);
         if (!midi_bytes.empty()) { m->midi_in(midi_bytes); midi_bytes.clear(); }
+        if (!pending_macro.empty()) { macro.assign(pending_macro.begin(), pending_macro.end()); pending_macro.clear(); macro_wait = 0; }
         if (forget) {
             forget = false;
             if (!flash_path.empty()) ob12::delete_file(flash_path);
@@ -385,6 +403,7 @@ struct Engine::Impl {
         if (k % 96 == 0) {
             s->ppg_tick();
             s->reload_tick();
+            macro_step();
             take_inputs();
             if (!flash_path.empty()) watch_flash();
             sysex_step();
@@ -715,6 +734,28 @@ void Engine::set_pot(int channel, int mux, int value) {
 void Engine::key(int bar, int bit, bool down) {
     std::lock_guard<std::mutex> hold(impl->input_lock);
     impl->key_events.push_back({bar, bit, down});
+    impl->input_waiting = true;
+}
+
+void Engine::follow_clock(bool follow) {
+    std::vector<Impl::MacroStep> steps;
+    auto press = [&](int bar, int bit) { steps.push_back({0, bar, bit, 150}); steps.push_back({1, bar, bit, 450}); };
+    auto dial = [&](int detents) {  // one detent at a time: the encoder keeps only a few
+        for (int i = 0; i < (detents < 0 ? -detents : detents); i++) steps.push_back({2, detents < 0 ? -1 : 1, 0, 40});
+        steps.back().wait_ms = 300;
+    };
+    press(10, 5);  // SYSTEM
+    press(7, 2);   // 3, MIDI SYNC
+    press(9, 4);   // F4, RX CLOCK
+    for (int i = 0; i < 3; i++) press(9, 7);  // up to its first value, ARPEGGIO: the page keeps the place it was left at
+    for (int line = 0; line < 2; line++) {
+        dial(-16);  // OFF is the lowest of its values
+        if (follow) dial(5);  // 0.10X, 0.25X, 0.50X, 0.75X, 1X
+        if (line == 0) press(10, 6);  // down to PHRASE REC.
+    }
+    press(10, 3);  // PROGRAM: back to the play page
+    std::lock_guard<std::mutex> hold(impl->input_lock);
+    impl->pending_macro = steps;
     impl->input_waiting = true;
 }
 

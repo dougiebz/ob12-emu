@@ -70,6 +70,9 @@ static const PanelKey panel_keys[] = {
     {"Morph Auto", 1892, 568, 8, 4}, {"Morph Manual", 1943, 568, 6, 4}, {"Morph Enable", 1997, 568, 7, 4},
     {"Loc 1", 1892, 609, 8, 5}, {"Loc 2", 1944, 609, 6, 5}, {"Motion Rec", 1997, 609, 7, 5},
     {"EQ Mid Mode", 2240, 609, 7, 6}, {"EQ Bypass", 2373, 609, 7, 7},
+    // The tap tempo keys are not on a button bar: BTIME[0], BTIME[1] to the Master's INT2, INT3. Engine::key
+    // takes them as bars 16 and 17.
+    {"Arp Tap Tempo", 876, 443, 16, 0}, {"Phrase Tap Tempo", 1036, 443, 17, 0},
 };
 
 static const float panel_dial_x = 1755, panel_dial_y = 380, panel_dial_r = 60;

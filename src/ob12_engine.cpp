@@ -302,6 +302,7 @@ struct Engine::Impl {
         s->state(io);
         for (auto& h : host) h.snapshot(io);
         for (auto& parity : held) for (auto& chip : parity) for (auto& part : chip) io.list(part);
+        io.pod(snap); io.pod(filling); io.pod(half); io.wide(batch); io.wide(dsp_batch); io.wide(k); io.pod(slice);
         // The encoder as two numbers, detents waiting and the one under way.
         io.pod(enc_queue); io.pod(enc_dir);
         io.wide(enc_start); io.pod(out_in_sysex); io.wide(ready_at);

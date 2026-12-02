@@ -302,8 +302,9 @@ struct Engine::Impl {
         s->state(io);
         for (auto& h : host) h.snapshot(io);
         for (auto& parity : held) for (auto& chip : parity) for (auto& part : chip) io.list(part);
-        io.pod(snap); io.pod(filling); io.pod(half); io.pod(batch); io.pod(dsp_batch); io.pod(k); io.pod(slice);
-        io.pod(enc_queue); io.pod(enc_dir); io.pod(enc_start); io.pod(out_in_sysex); io.pod(ready_at);
+        // The encoder as two numbers, detents waiting and the one under way.
+        io.pod(enc_queue); io.pod(enc_dir);
+        io.wide(enc_start); io.pod(out_in_sysex); io.wide(ready_at);
         uint64_t held_notes[2] = {notes_held[0].load(), notes_held[1].load()};
         io.pod(held_notes);
         if (!io.saving()) { loaded_notes[0] = held_notes[0]; loaded_notes[1] = held_notes[1]; }
@@ -726,8 +727,8 @@ void Engine::turn(int detents) {
 // shortened. What waits in the input lists of other threads is not part of it.
 namespace {
 const char snapshot_magic[8] = {'O', 'B', '1', '2', 'S', 'N', 'A', 'P'};
-const uint32_t snapshot_layout = 1;  // one more for every change to a state() walk
-const uint32_t snapshot_sizes = (uint32_t)(sizeof(tms::Regs) | sizeof(long) << 16 | sizeof(void*) << 24);  // values go as they are in memory
+const uint32_t snapshot_layout = 2;  // one more for every change to a state() walk
+const uint32_t snapshot_sizes = (uint32_t)sizeof(tms::Regs);  // the DSP registers go as one block
 struct SnapshotHead { char magic[8]; uint32_t layout, regs; uint64_t firmware, check; uint32_t size, packed; };
 }
 

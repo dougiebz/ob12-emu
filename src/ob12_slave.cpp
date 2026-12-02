@@ -72,6 +72,15 @@ public:
         for (u32 address : {0xffd3a0u, 0xffd215u, 0xffd12eu, 0xffd1bdu}) flash[address - 0xfc0000] = 0x66;  // RETP
     }
     Uart& link() { return uart[2]; }
+    // Everything a run changes, for a snapshot (ob12_state.h); its flash is never written.
+    void state(StateIO& io) {
+        ob12_state(io);
+        io.fixed(ram); io.pod(internal); io.pod(this->io);
+        for (auto& t : timer) t.state(io);
+        for (auto& u : uart) u.state(io);
+        io.pod(timebase); io.pod(cycles_total);
+        if (!io.saving()) update_irq();
+    }
     std::function<void(u8, u8)> on_dsp_byte;   // selected mask, data
     std::function<void()> on_dsp_select;       // NDCS changed
     void feed(const std::vector<u8>& bytes) { uart[2].rx_queue.insert(uart[2].rx_queue.end(), bytes.begin(), bytes.end()); }

@@ -19,9 +19,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -145,6 +147,7 @@ struct Instrument {
             uint32_t read_seen = 0;
             clock::time_point read_at = clock::now();
             while (!stop) {
+                state_step();
                 uint32_t taken = read.load(std::memory_order_acquire);
                 uint32_t fill = written.load(std::memory_order_relaxed) - taken;
                 bool ready = engine->sounding_ready();
@@ -179,6 +182,45 @@ struct Instrument {
         if (feeder.joinable()) feeder.join();
         if (getenv("OB12_VST_LOG")) printf("written %u read %u underruns %ld\n", written.load(), read.load(), underruns.load());
     }
+    // The host's project state is a snapshot of the machine (Engine::save_state). The feeder takes and
+    // loads it between two runs; other threads ask and wait. A snapshot to load waits until the
+    // machine's memory is ready: at once with a stored memory file, else after the start-up.
+    std::mutex state_lock;
+    std::condition_variable state_made;
+    std::vector<uint8_t> state_in, state_out;
+    bool state_asked = false, state_answered = false;
+    std::atomic<bool> state_work{false};
+    void state_step() {  // the feeder, between two runs
+        if (!state_work.load(std::memory_order_acquire)) return;
+        std::unique_lock<std::mutex> hold(state_lock);
+        if (!state_in.empty() && engine->memory_ready()) {
+            engine->load_state(state_in.data(), state_in.size());  // one it cannot take leaves the machine as it is
+            state_in.clear();
+        }
+        if (state_asked) {
+            engine->save_state(state_out);
+            state_asked = false;
+            state_answered = true;
+            state_made.notify_all();
+        }
+        state_work.store(!state_in.empty(), std::memory_order_release);
+    }
+    void load_state(const uint8_t* bytes, size_t count) {
+        std::lock_guard<std::mutex> hold(state_lock);
+        state_in.assign(bytes, bytes + count);
+        state_work.store(true, std::memory_order_release);
+    }
+    bool save_state(std::vector<uint8_t>& out) {
+        if (!engine || !feeder.joinable()) return false;
+        std::unique_lock<std::mutex> hold(state_lock);
+        if (!state_in.empty()) { out = state_in; return true; }  // not in the machine yet: it is the state all the same
+        state_asked = true;
+        state_answered = false;
+        state_work.store(true, std::memory_order_release);
+        if (!state_made.wait_for(hold, std::chrono::seconds(2), [this]() { return state_answered; })) { state_asked = false; return false; }
+        out.swap(state_out);
+        return true;
+    }
     bool pull() {
         uint32_t r = read.load(std::memory_order_relaxed);
         if (written.load(std::memory_order_acquire) == r) return false;
@@ -207,6 +249,27 @@ struct Instrument {
             l[i] = last[0] + (next[0] - last[0]) * a;
             if (r) r[i] = last[1] + (next[1] - last[1]) * a;
         }
+    }
+};
+
+// A plug-in instance's project state. A host may set it before the machine exists (state first, then
+// activate) and ask for it when there is none: then it is kept and handed on as it came.
+struct ProjectState {
+    std::mutex lock;
+    std::vector<uint8_t> bytes;
+    void set(const uint8_t* data, size_t count, Instrument* instrument) {
+        { std::lock_guard<std::mutex> hold(lock); bytes.assign(data, data + count); }
+        if (instrument && count) instrument->load_state(data, count);
+    }
+    void started(Instrument& instrument) {
+        std::lock_guard<std::mutex> hold(lock);
+        if (!bytes.empty()) instrument.load_state(bytes.data(), bytes.size());
+    }
+    bool get(Instrument* instrument, std::vector<uint8_t>& out) {
+        bool fresh = instrument && instrument->save_state(out);
+        std::lock_guard<std::mutex> hold(lock);
+        if (fresh) bytes = out; else out = bytes;
+        return !out.empty();
     }
 };
 

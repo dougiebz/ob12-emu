@@ -108,6 +108,10 @@ public:
         file.write((const char*)image, sizeof image);
     }
     long writes = 0;
+    void state(StateIO& io) {
+        io.fixed(vram); io.pod(args); io.pod(pointer); io.pod(text_home); io.pod(graphic_home); io.pod(text_area);
+        io.pod(graphic_area); io.pod(mode); io.pod(display); io.pod(auto_write); io.pod(auto_read);
+    }
 
 private:
     std::vector<u8> vram;
@@ -271,6 +275,19 @@ public:
     }
 
     Uart& link() { return uart[2]; }
+    // Everything a run changes, for a snapshot (ob12_state.h), but the flash: the stored programs stay
+    // the unit's own, and the engine keeps them in their file.
+    void state(StateIO& io) {
+        ob12_state(io);
+        io.fixed(ram); io.pod(internal); io.pod(this->io);
+        for (auto& t : timer) t.state(io);
+        for (auto& u : uart) u.state(io);
+        io.pod(timebase); io.pod(ppg_on); io.pod(ppg_high); io.pod(ppg_count); io.pod(adc_busy); io.pod(adc_channel);
+        io.pod(flash_state); io.pod(flash_high); io.pod(ics); io.pod(led); io.pod(led_shift);
+        io.pod(key_live); io.pod(pot_live); io.pod(enc_lines); io.pod(tap_lines); io.pod(cycles_total);
+        lcd.state(io);
+        if (!io.saving()) update_irq();
+    }
     // Test input: from this time on, every pot moves slowly and differently.
     double pot_sweep_from = 0;
     u16 pot_rest = 0x80;  // where pots sit; the firmware reads only the low byte, 8 bits

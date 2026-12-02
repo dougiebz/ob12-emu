@@ -10,6 +10,7 @@
 #define MAME_CPU_F2MC16_F2MC16_H
 
 #pragma once
+#include "ob12_state.h"
 
 struct f2mc16_ea;
 
@@ -43,6 +44,15 @@ public:
 	bool rmw() { return m_rmw; }
 	u32 ob12_sp24() const { return (m_ps & F_S) ? (m_ssb << 16 | m_ssp) : (m_usb << 16 | m_usp); }
 	u16 ob12_ps() const { return m_ps; }
+	// OB-12: the registers for a machine snapshot (ob12_state.h). RW0-7 are in the machine's memory.
+	void ob12_state(StateIO& io) {
+		io.pod(m_pc); io.pod(m_usp); io.pod(m_ssp); io.pod(m_ps); io.pod(m_tmp16); io.pod(m_tmp16aux);
+		io.pod(m_pcb); io.pod(m_dtb); io.pod(m_usb); io.pod(m_ssb); io.pod(m_adb); io.pod(m_dpr);
+		io.pod(m_tmp8); io.pod(m_tmp8aux); io.pod(m_shifted_carry); io.pod(m_prefix);
+		io.pod(m_pcbase); io.pod(m_acc); io.pod(m_temp); io.pod(m_tmp32); io.pod(m_tmpea);
+		io.pod(m_icount); io.pod(m_prefix_valid); io.pod(m_irq_level); io.pod(m_rmw);
+		io.pod(m_ob12_ncc); io.pod(m_ob12_cmr); io.pod(m_ob12_saved_ccr); io.pod(m_ob12_saved_rp);
+	}
 	u16 ob12_ssp() const { return m_ssp; }
 	u8 ob12_ssb() const { return m_ssb; }
 	u16 ob12_usp() const { return m_usp; }

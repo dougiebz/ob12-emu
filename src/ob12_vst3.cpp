@@ -219,8 +219,25 @@ public:
         if (state) ensure();  // a plug-in scan never activates, so it never boots the machine
         return kResultOk;
     }
-    tresult PLUGIN_API setState(IBStream*) override { return kResultOk; }
-    tresult PLUGIN_API getState(IBStream*) override { return kResultOk; }
+    // The project's state is the machine as it stands: see ProjectState in ob12_machine.h.
+    tresult PLUGIN_API setState(IBStream* stream) override {
+        if (!stream) return kResultFalse;
+        std::vector<uint8_t> bytes;
+        std::vector<uint8_t> chunk(1 << 16);
+        int32 got = 0;
+        while (stream->read(chunk.data(), (int32)chunk.size(), &got) == kResultOk && got > 0 && bytes.size() < (64u << 20)) bytes.insert(bytes.end(), chunk.begin(), chunk.begin() + got);
+        std::lock_guard<std::mutex> hold(instrument_lock);
+        project.set(bytes.data(), bytes.size(), instrument.get());
+        return kResultOk;
+    }
+    tresult PLUGIN_API getState(IBStream* stream) override {
+        if (!stream) return kResultFalse;
+        std::vector<uint8_t> bytes;
+        Instrument* now;
+        { std::lock_guard<std::mutex> hold(instrument_lock); now = instrument.get(); }
+        if (project.get(now, bytes)) stream->write(bytes.data(), (int32)bytes.size(), nullptr);
+        return kResultOk;
+    }
 
     tresult PLUGIN_API setBusArrangements(SpeakerArrangement*, int32 inputs, SpeakerArrangement* outputs, int32 count) override {
         return inputs == 0 && count == 1 && outputs[0] == SpeakerArr::kStereo ? kResultOk : kResultFalse;
@@ -351,7 +368,7 @@ public:
         std::lock_guard<std::mutex> hold(instrument_lock);
         if (!instrument) {
             auto* fresh = new Instrument;
-            if (fresh->start()) instrument.reset(fresh);
+            if (fresh->start()) { instrument.reset(fresh); project.started(*fresh); }
             else delete fresh;
         }
         return instrument.get();
@@ -361,6 +378,7 @@ private:
     std::atomic<uint32> refs{1};
     Facet facet{*this};
     std::unique_ptr<Instrument> instrument;
+    ProjectState project;
     bool raw_channel_messages = false;  // the host sends channel messages as raw MIDI data events
     std::mutex instrument_lock;
     double rate = 48000;

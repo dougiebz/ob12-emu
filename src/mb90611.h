@@ -2,6 +2,7 @@
 #pragma once
 #include <deque>
 #include "emu.h"
+#include "ob12_state.h"
 #include <vector>
 
 struct ReloadTimer {
@@ -29,6 +30,7 @@ struct ReloadTimer {
         }
     }
     bool pending() const { return (tmcsr & 0x0c) == 0x0c; }
+    void state(StateIO& io) { io.pod(tmcsr); io.pod(reload); io.pod(count); io.pod(prescale); io.pod(running); }
 };
 
 // The interrupt sources asked one by one, in the order source_pending() asks them, instead of
@@ -85,5 +87,10 @@ struct Uart {
     }
     bool tx_pending() const { return (ssr & 0x08) && (ssr & 0x01); }
     bool rx_pending() const { return (ssr & 0x10) && (ssr & 0x02); }
+    // head is what was sent and not yet taken by the machine around it: empty between two runs.
+    void state(StateIO& io) {
+        io.pod(scr); io.pod(smr); io.pod(ssr); io.pod(tx_timer); io.pod(rx_timer); io.pod(rx_data); io.list(rx_queue);
+        if (!io.saving()) head.clear();
+    }
 };
 

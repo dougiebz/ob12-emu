@@ -46,7 +46,7 @@ public:
     // SYSTEM, BULK DUMP lands here. With take, the bytes move into it and the store empties.
     size_t sysex_sent(std::vector<uint8_t>* take = nullptr);
     void set_pot(int channel, int mux, int value);       // ADC channel 0-7, mux 0-7, value 0-255
-    void key(int bar, int bit, bool down);               // button bar 0-11, BUT bit 0-7
+    void key(int bar, int bit, bool down);               // button bar 0-11, BUT bit 0-7; bar 16, 17: Arpeggio, Phrase tap tempo
     void turn(int detents);                              // data encoder
 
     bool sounding_ready() const;                         // the Slave has reported in

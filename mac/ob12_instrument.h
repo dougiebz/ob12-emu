@@ -57,6 +57,23 @@ struct Instrument {
     double position = 0, step = 1;
     float last[2] = {}, next[2] = {};
 
+    // The host's tempo goes to the unit as MIDI clock, 24 ticks to a quarter note; 0: no clock. The unit
+    // follows it where its SYSTEM, MIDI SYNC, RX CLOCK page says so (Arpeggio, Phrase Rec., Auto Morph:
+    // OFF as it comes, 1X to follow). The block runs a millisecond at a time, the machine's own step for
+    // taking input, so the ticks reach it evenly. A file host_clock.txt holding 0 in the user's folder
+    // turns the clock off.
+    std::atomic<float> host_tempo{0};
+    double clock_phase = 0;
+    bool clock_wanted = true;
+    void run_block(int32_t* block) {
+        float tempo = clock_wanted ? host_tempo.load(std::memory_order_relaxed) : 0;
+        if (tempo <= 0) { clock_phase = 0; engine->run(block, 240); return; }
+        for (int part = 0; part < 5; part++) {
+            clock_phase += 0.001 * tempo / 60 * 24;
+            while (clock_phase >= 1) { clock_phase -= 1; const uint8_t tick = 0xf8; engine->midi(&tick, 1); }
+            engine->run(block + part * 96, 48);
+        }
+    }
     bool start() {
         std::string rom = ob12mac::rom_folder();
         if (!exists(rom + "/12cpu152-CPU-v1.52-FINAL.bin")) return false;
@@ -66,6 +83,11 @@ struct Instrument {
             return false;
         }
         engine->set_flash_file(ob12mac::support_folder(true) + "/flash.bin");
+        {
+            int on = 1;
+            if (FILE* f = fopen((ob12mac::support_folder(false) + "/host_clock.txt").c_str(), "r")) { if (fscanf(f, "%d", &on) != 1) on = 1; fclose(f); }
+            clock_wanted = on != 0;
+        }
         feeder = std::thread([this]() {
             pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
             pthread_setname_np("OB-12 engine");
@@ -76,7 +98,7 @@ struct Instrument {
                 bool ready = engine->sounding_ready();
                 if (ready && fill >= (uint32_t)lead_frames) { usleep(1000); continue; }
                 try {
-                    engine->run(block.data(), 240);
+                    run_block(block.data());
                 } catch (...) {
                     stop = true;
                     return;  // the firmware hit something unmodelled: silence, not a crashed host

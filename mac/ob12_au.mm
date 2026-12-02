@@ -426,6 +426,12 @@ OSStatus au_render(void* self, AudioUnitRenderActionFlags* flags, const AudioTim
     if (bus != 0) return kAudioUnitErr_InvalidElement;
     if (frames > p->max_frames) { p->last_error = kAudioUnitErr_TooManyFramesToProcess; return kAudioUnitErr_TooManyFramesToProcess; }
     if (!io || io->mNumberBuffers < 1) return kAudio_ParamError;
+    // The host's tempo goes to the unit as MIDI clock: see run_block in ob12_instrument.h.
+    if (Instrument* clocked = p->live.load(std::memory_order_acquire)) {
+        Float64 beat = 0, tempo = 0;
+        bool known = p->host.beatAndTempoProc && p->host.beatAndTempoProc(p->host.hostUserData, &beat, &tempo) == noErr && tempo > 0;
+        clocked->host_tempo.store(known ? (float)tempo : 0, std::memory_order_relaxed);
+    }
 
     AudioUnitRenderActionFlags pre = (flags ? *flags : 0) | kAudioUnitRenderAction_PreRender;
     Notify list[8];

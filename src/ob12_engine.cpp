@@ -730,7 +730,8 @@ void Engine::follow_clock(bool follow) {
     };
     press(10, 5);  // SYSTEM
     press(7, 2);   // 3, MIDI SYNC
-    press(9, 4);   // F4, RX CLOCK: the first value is ARPEGGIO
+    press(9, 4);   // F4, RX CLOCK
+    for (int i = 0; i < 3; i++) press(9, 7);  // up to its first value, ARPEGGIO: the page keeps the place it was left at
     for (int line = 0; line < 2; line++) {
         dial(-16);  // OFF is the lowest of its values
         if (follow) dial(5);  // 0.10X, 0.25X, 0.50X, 0.75X, 1X

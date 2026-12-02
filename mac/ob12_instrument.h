@@ -6,8 +6,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -68,6 +71,7 @@ struct Instrument {
             pthread_setname_np("OB-12 engine");
             std::vector<int32_t> block(240 * 2);
             while (!stop) {
+                state_step();
                 uint32_t fill = written.load(std::memory_order_relaxed) - read.load(std::memory_order_acquire);
                 bool ready = engine->sounding_ready();
                 if (ready && fill >= (uint32_t)lead_frames) { usleep(1000); continue; }
@@ -92,6 +96,45 @@ struct Instrument {
     ~Instrument() {
         stop = true;
         if (feeder.joinable()) feeder.join();
+    }
+    // The host's project state is a snapshot of the machine (Engine::save_state), as in
+    // src/ob12_machine.h: the feeder takes and loads it between two runs, other threads ask and wait.
+    // A snapshot to load waits until the machine's memory is ready.
+    std::mutex state_lock;
+    std::condition_variable state_made;
+    std::vector<uint8_t> state_in, state_out;
+    bool state_asked = false, state_answered = false;
+    std::atomic<bool> state_work{false};
+    void state_step() {  // the feeder, between two runs
+        if (!state_work.load(std::memory_order_acquire)) return;
+        std::unique_lock<std::mutex> hold(state_lock);
+        if (!state_in.empty() && engine->memory_ready()) {
+            engine->load_state(state_in.data(), state_in.size());  // one it cannot take leaves the machine as it is
+            state_in.clear();
+        }
+        if (state_asked) {
+            engine->save_state(state_out);
+            state_asked = false;
+            state_answered = true;
+            state_made.notify_all();
+        }
+        state_work.store(!state_in.empty(), std::memory_order_release);
+    }
+    void load_state(const uint8_t* bytes, size_t count) {
+        std::lock_guard<std::mutex> hold(state_lock);
+        state_in.assign(bytes, bytes + count);
+        state_work.store(true, std::memory_order_release);
+    }
+    bool save_state(std::vector<uint8_t>& out) {
+        if (!engine || !feeder.joinable() || stop) return false;
+        std::unique_lock<std::mutex> hold(state_lock);
+        if (!state_in.empty()) { out = state_in; return true; }  // not in the machine yet: it is the state all the same
+        state_asked = true;
+        state_answered = false;
+        state_work.store(true, std::memory_order_release);
+        if (!state_made.wait_for(hold, std::chrono::seconds(2), [this]() { return state_answered; })) { state_asked = false; return false; }
+        out.swap(state_out);
+        return true;
     }
     bool pull() {
         uint32_t r = read.load(std::memory_order_relaxed);

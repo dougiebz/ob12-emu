@@ -84,11 +84,18 @@ struct Plugin {
     std::vector<Notify> notifies;
     std::mutex notify_lock;
 
+    // The project's state: the machine's snapshot, in the ClassInfo's data. A host may set it before
+    // the machine exists and ask for it when there is none: then it is kept and handed on as it came.
+    std::vector<uint8_t> project_state;  // under instrument_lock
     std::shared_ptr<Instrument> ensure() {
         std::lock_guard<std::mutex> hold(instrument_lock);
         if (!instrument) {
             auto fresh = std::make_shared<Instrument>();
-            if (fresh->start()) { instrument = fresh; live.store(fresh.get(), std::memory_order_release); }
+            if (fresh->start()) {
+                instrument = fresh;
+                live.store(fresh.get(), std::memory_order_release);
+                if (!project_state.empty()) fresh->load_state(project_state.data(), project_state.size());
+            }
         }
         return instrument;
     }
@@ -191,7 +198,13 @@ OSStatus get_property(Plugin* p, AudioUnitPropertyID id, AudioUnitScope scope, A
         d[@kAUPresetSubtypeKey] = @((SInt32)p->description.componentSubType);
         d[@kAUPresetManufacturerKey] = @((SInt32)p->description.componentManufacturer);
         d[@kAUPresetNameKey] = [NSString stringWithUTF8String:p->preset_name.c_str()] ?: @"Untitled";
-        d[@kAUPresetDataKey] = [NSData data];  // the unit's memory is its flash, kept per user
+        // The machine as it stands; the stored programs are the unit's flash, kept per user.
+        std::vector<uint8_t> state;
+        {
+            std::lock_guard<std::mutex> hold(p->instrument_lock);
+            if (p->instrument && p->instrument->save_state(state)) p->project_state = state; else state = p->project_state;
+        }
+        d[@kAUPresetDataKey] = [NSData dataWithBytes:state.data() length:state.size()];
         *(CFPropertyListRef*)data = CFBridgingRetain(d);
         return noErr;
     }
@@ -258,6 +271,12 @@ OSStatus set_property(Plugin* p, AudioUnitPropertyID id, AudioUnitScope scope, A
             return kAudioUnitErr_InvalidPropertyValue;
         NSString* name = d[@kAUPresetNameKey];
         if ([name isKindOfClass:[NSString class]]) p->preset_name = name.UTF8String;
+        NSData* state = d[@kAUPresetDataKey];
+        if ([state isKindOfClass:[NSData class]] && state.length) {
+            std::lock_guard<std::mutex> hold(p->instrument_lock);
+            p->project_state.assign((const uint8_t*)state.bytes, (const uint8_t*)state.bytes + state.length);
+            if (p->instrument) p->instrument->load_state(p->project_state.data(), p->project_state.size());
+        }
         p->preset_number = -1;
         p->changed(kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0);
         return noErr;

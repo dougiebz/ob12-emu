@@ -245,6 +245,19 @@ public:
         timebase += cycles;
         s64 interval = (s64)4 << shift[io[0xa9] & 3];
         if (timebase >= interval) { timebase -= interval; io[0xa9] |= 0x08; }
+        // PPG0, 8 bit: the firmware sets PPGC0 = 96 (on, interrupt on, clock = the time base output, the
+        // 4 MHz oscillator / 512 = 2048 machine cycles) and PRL0 = 0101, and ICR08 to level 1. Each reload
+        // value + 1 counts ends in an underflow: 256 us. Measured: eight taps 0.5 s apart give a lamp
+        // period of 0.512 s with this rate and 0.256 s with half of it. It is the clock the firmware times
+        // taps with; without it a tap is taken and the tempo stays. On a unit it runs from power on. Here
+        // it starts with the first tap (OB12_PPG=1: from power on), because its interrupt moves when a
+        // note reaches the Slave and so every reference recording made without it.
+        if (ppg_on && (io[0x30] & 0x80)) {
+            static const int clock[4] = {1, 4, 16, 2048};
+            ppg_count += cycles;
+            s64 period = (s64)clock[io[0x30] >> 1 & 3] * ((ppg_high ? io[0x35] : io[0x34]) + 1);
+            if (ppg_count >= period) { ppg_count -= period; ppg_high = !ppg_high; io[0x30] |= 0x08; }  // PUF0
+        }
         if (int_period && (int_timer -= cycles) <= 0) { int_timer = int_period; io[0x29] |= int_mask; }
         if (adc_busy > 0 && (adc_busy -= cycles) <= 0) {
             adc_busy = 0;
@@ -283,6 +296,15 @@ public:
         if ((enc_lines & 1) && !a) io[0x29] |= 1;
         if ((enc_lines & 2) && !b) io[0x29] |= 2;
         enc_lines = next;
+    }
+    // The tap tempo keys, sheet 02/15 and Panel A buttons: BTIME[0] Arpeggio on P72/INT2, BTIME[1] Phrase
+    // on P73/INT3, each pulled up by 10K and taken to ground by its key. Falling edges ask, as ELVR is set
+    // by the firmware (20FF). The firmware counts PPG0 ticks between two taps: see tick().
+    u8 tap_lines = 0x0c;
+    void tap_set(int line, bool down) {
+        u8 bit = (u8)(4 << (line & 1));
+        if (down && (tap_lines & bit)) { io[0x29] |= bit; ppg_on = true; }
+        tap_lines = down ? tap_lines & ~bit : tap_lines | bit;
     }
     double pot_sweep_to = 0;  // pots stay where they are from this time on
     struct PotStep { double at; int channel, mux; u16 value; };
@@ -452,6 +474,7 @@ private:
             if (u.tx_vector == vector) return u.tx_pending();
             if (u.rx_vector == vector) return u.rx_pending();
         }
+        if (vector == 0x1b) return (io[0x30] & 0x18) == 0x18;  // PPG0: PIE0 and PUF0
         if (vector == 0x22) return (io[0xa9] & 0x18) == 0x18;  // time base
         if (vector == 0x2a) return io[0x9f] & 1;  // delayed interrupt module, DIRR
         // External interrupts INT0-7: vectors 0B, 0D ... 19, enabled by ENIR, latched in EIRR.
@@ -467,6 +490,7 @@ private:
         PendingScan p;
         for (auto& t : timer) p.add(t.vector, t.pending());
         for (auto& u : uart) { p.add(u.tx_vector, u.tx_pending()); p.add(u.rx_vector, u.rx_pending()); }
+        p.add(0x1b, (io[0x30] & 0x18) == 0x18);
         p.add(0x22, (io[0xa9] & 0x18) == 0x18);
         p.add(0x2a, io[0x9f] & 1);
         for (int vector = 0x0b; vector <= 0x19; vector += 2) p.add(vector, io[0x28] & io[0x29] & (1 << ((vector - 0x0b) / 2)));
@@ -485,7 +509,7 @@ private:
             u8 ddr = io[address + 0x10];
             // P20-27 read BUT[7:0]; P30-33 select the button bar, sheets 02/15, 04/15.
             u8 pins = address == 0x02 ? key_value(io[0x03] & 15) : 0xff;
-            if (address == 0x07) pins = (pins & 0xfc) | enc_lines;  // P70, P71: encoder, sheet 02/15
+            if (address == 0x07) pins = (pins & 0xf0) | tap_lines | enc_lines;  // P70, P71: encoder; P72, P73: tap tempo keys, sheet 02/15
             return (io[address] & ddr) | (pins & ~ddr);
         }
         for (auto& t : timer) {
@@ -620,6 +644,8 @@ private:
     ReloadTimer timer[2];
     Uart uart[3];
     s64 timebase = 0;
+    bool ppg_on = getenv("OB12_PPG") != nullptr, ppg_high = false;
+    s64 ppg_count = 0;
     int adc_busy = 0, adc_channel = 0;
     int flash_state = 0;
     bool flash_high = false;

@@ -252,7 +252,7 @@ public:
     tresult PLUGIN_API setupProcessing(ProcessSetup& setup) override { rate = setup.sampleRate; return kResultOk; }
     tresult PLUGIN_API setProcessing(TBool) override { return kResultOk; }
     uint32 PLUGIN_API getTailSamples() override { return kInfiniteTail; }
-    uint32 PLUGIN_API getProcessContextRequirements() override { return 0; }
+    uint32 PLUGIN_API getProcessContextRequirements() override { return kNeedTempo; }  // for the clock to the unit
 
     tresult PLUGIN_API getMidiControllerAssignment(int32 bus, int16, CtrlNumber number, ParamID& id) override {
         if (FILE* f = midi_log()) { fprintf(f, "mapping bus %d controller %d\n", bus, number); fflush(f); }
@@ -263,6 +263,7 @@ public:
 
     tresult PLUGIN_API process(ProcessData& data) override {
         Instrument* inst = instrument.get();
+        if (inst) inst->host_tempo.store(data.processContext && (data.processContext->state & ProcessContext::kTempoValid) ? (float)data.processContext->tempo : 0, std::memory_order_relaxed);
         if (inst && inst->engine) {
             // Notes, pressure and controller changes go to the Master's MIDI input in sample order.
             struct Message { int32 offset; int order; uint8_t bytes[3]; int count; std::vector<uint8_t> raw; };

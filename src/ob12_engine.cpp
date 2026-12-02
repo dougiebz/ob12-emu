@@ -303,7 +303,7 @@ struct Engine::Impl {
         for (auto& h : host) h.snapshot(io);
         for (auto& parity : held) for (auto& chip : parity) for (auto& part : chip) io.list(part);
         io.pod(snap); io.pod(filling); io.pod(half); io.pod(batch); io.pod(dsp_batch); io.pod(k); io.pod(slice);
-        io.pod(enc_detents); io.pod(enc_start); io.pod(out_in_sysex); io.pod(ready_at);
+        io.pod(enc_queue); io.pod(enc_dir); io.pod(enc_start); io.pod(out_in_sysex); io.pod(ready_at);
         uint64_t held_notes[2] = {notes_held[0].load(), notes_held[1].load()};
         io.pod(held_notes);
         if (!io.saving()) { loaded_notes[0] = held_notes[0]; loaded_notes[1] = held_notes[1]; }

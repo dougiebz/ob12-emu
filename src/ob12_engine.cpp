@@ -67,6 +67,18 @@ struct Host {
     // See "Host bursts" in docs/HARDWARE.md. OB12_HOST_SINGLE=1 is the old model.
     bool burst = getenv("OB12_HOST_SINGLE") == nullptr;
     std::vector<std::pair<int, int32_t>> pending, ready;
+    void snapshot(StateIO& io) {
+        int s = state;
+        io.pod(s); state = (State)s;
+        io.list(buffer); io.pod(running); io.pod(start_pending);
+        for (auto* words : {&pending, &ready}) {
+            uint32_t n = (uint32_t)words->size();
+            io.pod(n);
+            if (!io.saving()) { if (!io.ok || n > io.left / 8) { io.ok = false; return; } words->resize(n); }
+            for (auto& w : *words) { io.pod(w.first); io.pod(w.second); }
+        }
+        dsp->state(io);
+    }
 
     // A released burst goes in at the start of the chip's next sample, so no sample reads half of it.
     void sample_start() {
@@ -274,6 +286,44 @@ struct Engine::Impl {
         else if (flash_dirty && k - flash_changed_at > 96000) save_flash();
     }
     long ready_at = 0;  // half frame the Slave had answered
+
+    // For a snapshot: which firmware this machine runs, the Master's code and the Slave's whole flash.
+    // The Master's flash from 60000 up is memory the firmware writes (it formats 60000-BFFFF at its first
+    // start; timbres, programs and settings follow).
+    uint64_t firmware_stamp() const {
+        return ob12state::hash(s->flash.data(), s->flash.size(), ob12state::hash(m->flash.data(), 0x60000));
+    }
+    // After a snapshot is in: the links between the CPUs start empty, as they are between two runs;
+    // nothing queued for the old machine goes to the new one; a key that was held when the snapshot
+    // was taken is let go, as nobody holds it now.
+    uint64_t loaded_notes[2] = {};
+    void walk_state(StateIO& io) {
+        m->state(io);
+        s->state(io);
+        for (auto& h : host) h.snapshot(io);
+        for (auto& parity : held) for (auto& chip : parity) for (auto& part : chip) io.list(part);
+        io.pod(snap); io.pod(filling); io.pod(half); io.pod(batch); io.pod(dsp_batch); io.pod(k); io.pod(slice);
+        io.pod(enc_queue); io.pod(enc_dir); io.pod(enc_start); io.pod(out_in_sysex); io.pod(ready_at);
+        uint64_t held_notes[2] = {notes_held[0].load(), notes_held[1].load()};
+        io.pod(held_notes);
+        if (!io.saving()) { loaded_notes[0] = held_notes[0]; loaded_notes[1] = held_notes[1]; }
+    }
+    void after_load() {
+        m_sent = s_sent = 0;
+        sysex_queue.clear();
+        sysex_left.store(0, std::memory_order_relaxed);
+        sysex_next = 0;
+        ready.store(ready_at != 0, std::memory_order_relaxed);
+        std::vector<u8> off;
+        for (int n = 0; n < 128; n++)
+            if (loaded_notes[n >> 6] >> (n & 63) & 1) for (int channel = 0; channel < 16; channel++) { off.push_back((u8)(0x80 | channel)); off.push_back((u8)n); off.push_back(0x40); }
+        if (!off.empty()) m->midi_in(off);
+        notes_held[0] = 0;
+        notes_held[1] = 0;
+        std::lock_guard<std::mutex> hold(lcd_lock);
+        lcd_ready = m->lcd.bitmap(lcd_copy);
+        memcpy(led_copy, m->led, sizeof led_copy);
+    }
 
     void take_inputs() {
         if (!input_waiting.exchange(false)) return;
@@ -671,6 +721,58 @@ void Engine::turn(int detents) {
     impl->turns += detents;
     impl->input_waiting = true;
 }
+
+// The snapshot: a stamp (this layout, the firmware it ran), then the state with its runs of zeros
+// shortened. What waits in the input lists of other threads is not part of it.
+namespace {
+const char snapshot_magic[8] = {'O', 'B', '1', '2', 'S', 'N', 'A', 'P'};
+const uint32_t snapshot_layout = 1;  // one more for every change to a state() walk
+const uint32_t snapshot_sizes = (uint32_t)(sizeof(tms::Regs) | sizeof(long) << 16 | sizeof(void*) << 24);  // values go as they are in memory
+struct SnapshotHead { char magic[8]; uint32_t layout, regs; uint64_t firmware, check; uint32_t size, packed; };
+}
+
+void Engine::save_state(std::vector<uint8_t>& out) {
+    Impl& e = *impl;
+    if (e.groups.size() > 1 && e.batch > 0) e.dsp_gate.wait();  // the chips of the last batch
+    std::vector<uint8_t> plain;
+    StateIO io;
+    io.out = &plain;
+    e.walk_state(io);
+    SnapshotHead head = {};
+    memcpy(head.magic, snapshot_magic, 8);
+    head.layout = snapshot_layout;
+    head.regs = snapshot_sizes;
+    head.firmware = e.firmware_stamp();
+    head.check = ob12state::hash(plain.data(), plain.size());
+    head.size = (uint32_t)plain.size();
+    out.assign((const uint8_t*)&head, (const uint8_t*)&head + sizeof head);
+    ob12state::pack(plain, out);
+    ((SnapshotHead*)out.data())->packed = (uint32_t)(out.size() - sizeof head);
+}
+
+bool Engine::load_state(const uint8_t* bytes, size_t count) {
+    Impl& e = *impl;
+    SnapshotHead head;
+    if (count < sizeof head) return false;
+    memcpy(&head, bytes, sizeof head);
+    if (memcmp(head.magic, snapshot_magic, 8) || head.layout != snapshot_layout || head.regs != snapshot_sizes) return false;
+    if (head.firmware != e.firmware_stamp() || head.packed != count - sizeof head || head.size > (64u << 20)) return false;
+    std::vector<uint8_t> plain;
+    if (!ob12state::unpack(bytes + sizeof head, head.packed, head.size, plain)) return false;
+    if (ob12state::hash(plain.data(), plain.size()) != head.check) return false;
+    if (e.groups.size() > 1 && e.batch > 0) e.dsp_gate.wait();
+    // Checked whole and made by this layout: from here the walk cannot stop half way but on a buffer
+    // of another size, which the layout number and the firmware stamp rule out.
+    StateIO io;
+    io.in = plain.data();
+    io.left = plain.size();
+    e.walk_state(io);
+    if (!io.ok || io.left) return false;
+    e.after_load();
+    return true;
+}
+
+bool Engine::memory_ready() const { return impl->m->flash[0x60000] != 0xff || impl->m->flash[0x80000] != 0xff || sounding_ready(); }
 
 bool Engine::sounding_ready() const { return impl->ready.load(std::memory_order_relaxed); }
 

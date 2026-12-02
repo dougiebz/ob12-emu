@@ -20,6 +20,9 @@ public:
     // setting (%LOCALAPPDATA%\OB12\output_gain.txt), set from the panel menu, read by the plug-in.
     static int output_gain_db();
     static float output_gain();  // as a factor
+    // Follow the host's tempo: a user setting (host_clock.txt, off as it comes), set on the preferences
+    // page. On: the plug-in sends the tempo as MIDI clock, and the page sets the unit to follow it.
+    static bool host_clock();
 
 private:
     struct Impl;

@@ -91,6 +91,25 @@ int read_gain() {
     if (FILE* f = fopen(gain_file(false).c_str(), "r")) { if (fscanf(f, "%d", &db) != 1) db = 0; fclose(f); }
     return std::max(0, std::min(24, db));
 }
+// Follow the host's tempo, kept as the gain is: 0 or 1.
+std::atomic<int> host_clock_on{-1};  // -1: not read yet
+std::string host_clock_file(bool make_folder) {
+    std::string name = gain_file(make_folder);
+    return name.empty() ? name : name.substr(0, name.size() - strlen("output_gain.txt")) + "host_clock.txt";
+}
+bool current_host_clock() {
+    int on = host_clock_on.load();
+    if (on < 0) {
+        on = 0;
+        if (FILE* f = fopen(host_clock_file(false).c_str(), "r")) { if (fscanf(f, "%d", &on) != 1) on = 0; fclose(f); }
+        host_clock_on = on = on != 0;
+    }
+    return on != 0;
+}
+void write_host_clock(bool on) {
+    host_clock_on = on;
+    if (FILE* f = fopen(host_clock_file(true).c_str(), "w")) { fprintf(f, "%d\n", (int)on); fclose(f); }
+}
 void write_gain(int db) {
     gain_db = db;
     if (FILE* f = fopen(gain_file(true).c_str(), "w")) { fprintf(f, "%d\n", db); fclose(f); }
@@ -1527,6 +1546,24 @@ struct PanelView::Impl {
             text(head, L"KEYBOARD SECTION", rx + 22, cy + 2, 150, 12, on ? ink : dim);
             prefs_hits.push_back({box(rx - 4, cy - 4, 150, 22), 5, on ? 0 : 1});
         }
+        // Follow the host's tempo, beside it: the clock to the unit, and the unit set to follow.
+        {
+            const float cy = 172, cx = rx + 170;
+            bool on = current_host_clock();
+            D2D1_ROUNDED_RECT tick = D2D1::RoundedRect(box(cx, cy, 14, 14), 2.5f * u, 2.5f * u);
+            brush->SetColor(color(on ? accent : 0xff2f3136));
+            target->FillRoundedRectangle(tick, brush);
+            if (on) {
+                brush->SetColor(color(0xff141518));
+                target->DrawLine(D2D1::Point2F((cx + 3.2f) * u, (cy + 7.4f) * u), D2D1::Point2F((cx + 6) * u, (cy + 10.2f) * u), brush, 1.8f * u);
+                target->DrawLine(D2D1::Point2F((cx + 6) * u, (cy + 10.2f) * u), D2D1::Point2F((cx + 11) * u, (cy + 3.8f) * u), brush, 1.8f * u);
+            } else {
+                brush->SetColor(color(0xff5a5d65));
+                target->DrawRoundedRectangle(tick, brush, 1.f * u);
+            }
+            text(head, L"FOLLOW HOST TEMPO", cx + 22, cy + 2, 160, 12, on ? ink : dim);
+            prefs_hits.push_back({box(cx - 4, cy - 4, 180, 22), 12, on ? 0 : 1});
+        }
 
         // The rest of the menu: files into and out of the unit's MIDI, its memory, and the about page.
         {
@@ -1586,6 +1623,7 @@ struct PanelView::Impl {
         else if (kind == 7) save_dump();
         else if (kind == 8) reset_memory();
         else if (kind == 11) open_link(value);
+        else if (kind == 12) { write_host_clock(value != 0); engine.follow_clock(value != 0); }
         InvalidateRect(window, nullptr, FALSE);
     }
 
@@ -1845,6 +1883,7 @@ int PanelView::output_gain_db() {
     return db;
 }
 float PanelView::output_gain() { return powf(10.f, output_gain_db() / 20.f); }
+bool PanelView::host_clock() { return current_host_clock(); }
 
 float PanelView::aspect() const {
     if (impl->prefs_open) return impl->art_w / (impl->art_h * (1 + bottom_h / panel_frame_h));  // the preferences page: the shape with the keyboard section

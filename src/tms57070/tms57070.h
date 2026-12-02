@@ -8,6 +8,7 @@
 // Options switch between the public emulator's behaviour, used for that comparison, and
 // behaviour inferred from the OB-12 firmware. Inferred behaviour is not checked on silicon.
 #pragma once
+#include "ob12_state.h"
 #include <cstdint>
 #include <map>
 #include <vector>
@@ -97,6 +98,13 @@ public:
     bool fast_selected() const { return fast_program >= 0; }
     long fast_halves = 0, slow_steps = 0;  // how run() went, for measurement
     void load_control(const uint8_t* header);  // 12 bytes, CR0-CR3, big-endian
+    // The registers and the four memories, for a snapshot (ob12_state.h). The translation of a known
+    // program is chosen again from PMEM.
+    void state(StateIO& io) {
+        Regs& r = *this;
+        io.pod(r); io.pod(pmem); io.pod(cmem); io.pod(dmem); io.list(xmem);
+        if (!io.saving()) select_fast();
+    }
 
     uint32_t pmem[512] = {};
     int32_t cmem[512] = {};

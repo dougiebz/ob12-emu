@@ -40,6 +40,16 @@ public:
     void key(int bar, int bit, bool down);               // button bar 0-11, BUT bit 0-7; bar 16, 17: Arpeggio, Phrase tap tempo
     void turn(int detents);                              // data encoder
 
+    // The whole machine as it stands between two run() calls, for a host's project: both CPUs with their
+    // memory, the five DSPs with theirs, the display, the bytes under way between them. Not the flash:
+    // the stored programs stay the unit's own (set_flash_file). load_state takes a snapshot made by
+    // the same build with the same firmware, into a machine at any point, a new one included, and
+    // returns false, with nothing changed, for anything else. Both are for the thread that calls run().
+    void save_state(std::vector<uint8_t>& out);
+    // A snapshot expects the flash the firmware has formatted at its first start: true once that is so,
+    // from the stored file or after the start-up. Before that, let the machine start and load then.
+    bool memory_ready() const;
+    bool load_state(const uint8_t* bytes, size_t count);
     bool sounding_ready() const;                         // the Slave has reported in
     // 240 x 64, one bit per pixel, 30 bytes a row. False until the Master has set up the LCD.
     bool lcd(uint8_t* bitmap) const;

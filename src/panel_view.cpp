@@ -1140,7 +1140,7 @@ struct PanelView::Impl {
     D2D1::Matrix3x2F shift() const { return D2D1::Matrix3x2F::Translation(left(), 0); }
 
     // ---------------------------------------------------------------- the keyboard section
-    // Under the panel, as on the unit: pitch and modulation wheels, the ribbon (drawn only) and 49
+    // Under the panel, as on the unit: pitch and modulation wheels, the ribbon and 49
     // keys, C2 to C6. The keys and the wheels go to the Master's MIDI input on channel 1, as a
     // keyboard on MIDI IN would. Frame units from the window's left edge; the panel ends at 687.
     bool bottom_shown = false;
@@ -1148,7 +1148,7 @@ struct PanelView::Impl {
     float kb_travel[128] = {};  // how far down each key is drawn, 0 to 1: about 45 ms each way
     ULONGLONG kb_tick = 0;      // when the travel was last moved on
     bool kb_frozen = false;     // study: the travel stays as a shot set it
-    int wheel_drag = 0;       // 1 pitch, 2 modulation
+    int wheel_drag = 0;       // 1 pitch, 2 modulation, 3 the ribbon
     float pitch_pos = 0;      // -1 to 1, springs back
     float mod_pos = 0;        // 0 to 1, stays
     static constexpr float panel_h = 687;  // panel_frame_h, as a constant expression
@@ -1192,6 +1192,11 @@ struct PanelView::Impl {
             bottom_move(x, y);
             return true;
         }
+        if (y >= rib_y0 - 4 && y <= rib_y1 + 4 && x >= rib_x0 - 4 && x <= rib_x1 + 4) {
+            wheel_drag = 3;
+            bottom_move(x, y);
+            return true;
+        }
         int n = note_at(x, y);
         if (n >= 0) {
             kb_note = n;
@@ -1199,8 +1204,16 @@ struct PanelView::Impl {
         }
         return true;
     }
+    // The ribbon: one analog line, ADC 0 mux 0 (Panel C sheet), pulled up to 255 while no finger is on
+    // it. Measured on the firmware: 242 and more is no finger, 238 and less a finger, the parameter at
+    // its least near 238 and furthest at 0. Left is taken as the least: the manual's neutral end.
+    static constexpr float rib_x0 = 120, rib_x1 = 507, rib_y0 = panel_h + 296, rib_y1 = panel_h + 342;
+    float ribbon_at = -1;     // where the mouse holds the ribbon, 0 left to 1 right; -1: not held
     void bottom_move(float x, float y) {
-        if (wheel_drag) {
+        if (wheel_drag == 3) {
+            ribbon_at = std::max(0.f, std::min(1.f, (x - rib_x0) / (rib_x1 - rib_x0)));
+            engine.set_pot(0, 0, (int)lroundf(232 * (1 - ribbon_at)));
+        } else if (wheel_drag) {
             float at = std::max(0.f, std::min(1.f, (wy1 - y) / (wy1 - wy0)));
             if (wheel_drag == 1) pitch_pos = at * 2 - 1; else mod_pos = at;
             send_wheels(wheel_drag);
@@ -1213,6 +1226,7 @@ struct PanelView::Impl {
         if (kb_note >= 0) note(kb_note, false, 0);
         kb_note = -1;
         if (wheel_drag == 1) { pitch_pos = 0; send_wheels(1); }
+        if (wheel_drag == 3) { ribbon_at = -1; engine.set_pot(0, 0, 255); }
         wheel_drag = 0;
         ReleaseCapture();
     }
@@ -1243,6 +1257,13 @@ struct PanelView::Impl {
         }
         brush->SetColor(color(0xff09090b));
         target->FillRoundedRectangle(D2D1::RoundedRect(rect(120, panel_frame_h + 296, 507, panel_frame_h + 342), 4 * s, 4 * s), brush);
+        if (ribbon_at >= 0) {  // where the finger is
+            float fx = rib_x0 + 10 + ribbon_at * (rib_x1 - rib_x0 - 20);
+            brush->SetColor(D2D1::ColorF(1, 1, 1, 0.16f));
+            target->FillRoundedRectangle(D2D1::RoundedRect(rect(fx - 16, rib_y0 + 4, fx + 16, rib_y1 - 4), 6 * s, 6 * s), brush);
+            brush->SetColor(D2D1::ColorF(1, 1, 1, 0.30f));
+            target->FillRoundedRectangle(D2D1::RoundedRect(rect(fx - 6, rib_y0 + 8, fx + 6, rib_y1 - 8), 4 * s, 4 * s), brush);
+        }
         IDWriteFactory* dw = nullptr;
         DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)&dw);
         IDWriteTextFormat* label = nullptr;

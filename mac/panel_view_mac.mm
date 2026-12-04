@@ -95,6 +95,22 @@ bool current_host_clock() {
     }
     return on != 0;
 }
+// Every MIDI channel plays the unit, kept the same way: 0 or 1, 1 with no file.
+std::atomic<int> all_channels_on{-1};  // -1: not read yet
+std::string all_channels_file() { return ob12mac::support_folder(true) + "/all_channels.txt"; }
+bool current_all_channels() {
+    int on = all_channels_on.load();
+    if (on < 0) {
+        on = 1;
+        if (FILE* f = fopen(all_channels_file().c_str(), "r")) { if (fscanf(f, "%d", &on) != 1) on = 1; fclose(f); }
+        all_channels_on = on = on != 0;
+    }
+    return on != 0;
+}
+void write_all_channels(bool on) {
+    all_channels_on = on;
+    if (FILE* f = fopen(all_channels_file().c_str(), "w")) { fprintf(f, "%d\n", (int)on); fclose(f); }
+}
 void write_host_clock(bool on) {
     host_clock_on = on;
     if (FILE* f = fopen(host_clock_file().c_str(), "w")) { fprintf(f, "%d\n", (int)on); fclose(f); }
@@ -1283,6 +1299,27 @@ struct PanelArt {
             text(head, @"FOLLOW HOST TEMPO", cx + 22, cy + 2, 160, 12, on ? ink : dim);
             prefs_hits.push_back({box(cx - 4, cy - 4, 180, 22), 12, on ? 0 : 1});
         }
+        // Every MIDI channel plays the unit, a row below: off, only channel 1 does.
+        {
+            const float cy = 193;
+            bool on = current_all_channels();
+            set_fill(c, on ? accent : 0xff2f3136);
+            fill_round(c, box(rx, cy, 14, 14), 2.5f * u);
+            if (on) {
+                set_stroke(c, 0xff141518);
+                CGContextSetLineWidth(c, 1.8f * u);
+                CGContextMoveToPoint(c, (rx + 3.2f) * u, (cy + 7.4f) * u);
+                CGContextAddLineToPoint(c, (rx + 6) * u, (cy + 10.2f) * u);
+                CGContextAddLineToPoint(c, (rx + 11) * u, (cy + 3.8f) * u);
+                CGContextStrokePath(c);
+            } else {
+                set_stroke(c, 0xff5a5d65);
+                CGContextSetLineWidth(c, 1.f * u);
+                stroke_round(c, box(rx, cy, 14, 14), 2.5f * u);
+            }
+            text(head, @"ALL MIDI CHANNELS", rx + 22, cy + 2, 150, 12, on ? ink : dim);
+            prefs_hits.push_back({box(rx - 4, cy - 4, 180, 20), 13, on ? 0 : 1});
+        }
 
         // The rest of the menu: files into and out of the unit's MIDI, its memory, and the about page.
         {
@@ -1326,6 +1363,7 @@ struct PanelArt {
         else if (kind == 1) write_skin(value);
         else if (kind == 2) write_gain(value);
         else if (kind == 12) { write_host_clock(value != 0); engine.follow_clock(value != 0); }
+        else if (kind == 13) { write_all_channels(value != 0); engine.all_channels(value != 0); }
         else if (kind == 3) return value;
         else if (kind == 4) prefs_open = false;
         else if (kind == 5) { if (bottom_active()) bottom_up(); write_bottom(value != 0); }  // the clock gives the view its new height
@@ -1830,6 +1868,7 @@ int PanelView::output_gain_db() {
 }
 float PanelView::output_gain() { return powf(10.f, output_gain_db() / 20.f); }
 bool PanelView::host_clock() { return current_host_clock(); }
+bool PanelView::all_channels() { return current_all_channels(); }
 
 // ---------------------------------------------------------------- the LCD in a window of its own
 

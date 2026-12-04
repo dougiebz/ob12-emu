@@ -1202,7 +1202,7 @@ struct PanelView::Impl {
             kb_note = n;
             note(n, true, std::max(20, std::min(127, (int)(30 + 97 * (y - ky0) / (ky1 - ky0)))));  // lower on the key is louder
         }
-        return true;
+        return n >= 0;  // elsewhere Panel C's keys stand: the panel's own hit test takes them
     }
     // The ribbon: one analog line, ADC 0 mux 0 (Panel C sheet), pulled up to 255 while no finger is on
     // it. Measured on the firmware: 242 and more is no finger, 238 and less a finger, the parameter at

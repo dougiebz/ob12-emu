@@ -872,13 +872,13 @@ struct PanelArt {
     }
 
     // ---------------------------------------------------------------- the keyboard section
-    // Under the panel, as on the unit: pitch and modulation wheels, the ribbon (drawn only) and 49
+    // Under the panel, as on the unit: pitch and modulation wheels, the ribbon and 49
     // keys, C2 to C6. The keys and the wheels go to the Master's MIDI input on channel 1, as a
     // keyboard on MIDI IN would. Frame units from the view's left edge; the panel ends at 687.
     int kb_note = -1;         // the key held by the mouse, a MIDI note
     float kb_travel[128] = {};  // how far down each key is drawn, 0 to 1: about 45 ms each way
     bool kb_frozen = false;     // study: the travel stays as a shot set it
-    int wheel_drag = 0;       // 1 pitch, 2 modulation
+    int wheel_drag = 0;       // 1 pitch, 2 modulation, 3 the ribbon
     float pitch_pos = 0;      // -1 to 1, springs back
     float mod_pos = 0;        // 0 to 1, stays
     static constexpr float panel_h = 687;  // panel_frame_h, as a constant expression
@@ -923,6 +923,11 @@ struct PanelArt {
             bottom_move(x, y);
             return true;
         }
+        if (y >= rib_y0 - 4 && y <= rib_y1 + 4 && x >= rib_x0 - 4 && x <= rib_x1 + 4) {
+            wheel_drag = 3;
+            bottom_move(x, y);
+            return true;
+        }
         int n = note_at(x, y);
         if (n >= 0) {
             kb_note = n;
@@ -930,8 +935,16 @@ struct PanelArt {
         }
         return true;
     }
+    // The ribbon: one analog line, ADC 0 mux 0 (Panel C sheet), pulled up to 255 while no finger is on
+    // it. Measured on the firmware: 242 and more is no finger, 238 and less a finger, the parameter at
+    // its least near 238 and furthest at 0. Left is taken as the least: the manual's neutral end.
+    static constexpr float rib_x0 = 120, rib_x1 = 507, rib_y0 = panel_h + 296, rib_y1 = panel_h + 342;
+    float ribbon_at = -1;     // where the mouse holds the ribbon, 0 left to 1 right; -1: not held
     void bottom_move(float x, float y) {
-        if (wheel_drag) {
+        if (wheel_drag == 3) {
+            ribbon_at = std::max(0.f, std::min(1.f, (x - rib_x0) / (rib_x1 - rib_x0)));
+            engine.set_pot(0, 0, (int)lroundf(232 * (1 - ribbon_at)));
+        } else if (wheel_drag) {
             float at = std::max(0.f, std::min(1.f, (wy1 - y) / (wy1 - wy0)));
             if (wheel_drag == 1) pitch_pos = at * 2 - 1; else mod_pos = at;
             send_wheels(wheel_drag);
@@ -944,6 +957,7 @@ struct PanelArt {
         if (kb_note >= 0) note(kb_note, false, 0);
         kb_note = -1;
         if (wheel_drag == 1) { pitch_pos = 0; send_wheels(1); }
+        if (wheel_drag == 3) { ribbon_at = -1; engine.set_pot(0, 0, 255); }
         wheel_drag = 0;
     }
     // A key goes down and comes up in about 45 ms by the clock, through its half way picture.
@@ -964,6 +978,15 @@ struct PanelArt {
                 kb_travel[n] = t;
                 moved = CGRectUnion(moved, CGRectMake((kx0 + (w - 1) * ww) * s, (ky0 - 16) * s, 4 * ww * s, (ky1 - ky0 + 32) * s));
             }
+        // The wheels stand where MIDI IN last put them, unless the mouse holds one.
+        if (!wheel_drag) {
+            float p = std::max(-1.f, (engine.wheel(0) - 8192) / 8191.f), m = engine.wheel(1) / 127.f;
+            if (p != pitch_pos || m != mod_pos) {
+                pitch_pos = p;
+                mod_pos = m;
+                moved = CGRectUnion(moved, CGRectMake((pitch_x - 10) * s, (wy0 - 12) * s, (mod_x + wheel_w - pitch_x + 20) * s, (wy1 - wy0 + 24) * s));
+            }
+        }
         return moved;
     }
 
@@ -993,6 +1016,13 @@ struct PanelArt {
         }
         set_fill(c, 0xff09090b);
         fill_round(c, rect(120, panel_frame_h + 296, 507, panel_frame_h + 342), 4 * s);
+        if (ribbon_at >= 0) {  // where the finger is
+            float fx = rib_x0 + 10 + ribbon_at * (rib_x1 - rib_x0 - 20);
+            CGContextSetRGBFillColor(c, 1, 1, 1, 0.16f);
+            fill_round(c, rect(fx - 16, rib_y0 + 4, fx + 16, rib_y1 - 4), 6 * s);
+            CGContextSetRGBFillColor(c, 1, 1, 1, 0.30f);
+            fill_round(c, rect(fx - 6, rib_y0 + 8, fx + 6, rib_y1 - 8), 4 * s);
+        }
         {
             TextScope scope(c);
             NSFont* label = bold_font(13.5f * s, true);
@@ -1213,7 +1243,8 @@ struct PanelArt {
         text(head, @"DISPLAY AND LAMPS", 22, 128, 300, 12, dim);
         for (int i = 0; i < panel_skin_count; i++) {
             const float tw = std::min(108.f, 606.f / panel_skin_count - 12);  // the row keeps clear of the right-hand column
-            float x = 22 + i * (tw + 12), y = 144;
+            const int place = i == panel_skin_count - 1 ? 0 : i + 1;  // the last, LCD green, stands first; the stored numbers stay
+            float x = 22 + place * (tw + 12), y = 144;
             const PanelSkin& k = panel_skins[i];
             set_fill(c, 0xff222327);
             fill_round(c, box(x, y, tw, th), 4 * u);
@@ -2154,6 +2185,7 @@ bool name_matches(const std::vector<std::string>& words, const std::string& fold
 
 @implementation OB12_BROWSER_CLASS {
     std::vector<std::string> _names;
+    CGFloat _longest;          // the longest name's width at 10 points
     std::vector<char> _match;  // per program, for the search as typed
     bool _near;                // the matches are close ones, not exact
     int _current, _hover, _pressed;
@@ -2217,6 +2249,10 @@ static const CGFloat browser_bar = 34, browser_head = 18;
 - (void)setNames:(const std::vector<std::string>&)names {
     if (names == _names) return;
     _names = names;
+    _longest = 0;
+    NSDictionary* ten = @{NSFontAttributeName: [NSFont systemFontOfSize:10]};
+    for (const std::string& n : _names)
+        if (NSString* s = [NSString stringWithUTF8String:n.c_str()]) _longest = std::max(_longest, [s sizeWithAttributes:ten].width);
     [self search];
     [self setNeedsDisplay:YES];
 }
@@ -2357,7 +2393,7 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     NSRectFill(dirty);
     // the bar
     NSDictionary* title = @{NSFontAttributeName: [NSFont boldSystemFontOfSize:13], NSForegroundColorAttributeName: NSColor.whiteColor};
-    [@"Programs" drawAtPoint:NSMakePoint(12, (browser_bar - 16) / 2) withAttributes:title];
+    [@"Browser" drawAtPoint:NSMakePoint(12, (browser_bar - 16) / 2) withAttributes:title];
     NSString* now = _current >= 0 && _current < (int)_names.size()
         ? [NSString stringWithFormat:@"%c-%03d  %s", _current < 128 ? 'A' : 'B', _current % 128 + 1, _names[_current].c_str()]
         : @"";
@@ -2375,6 +2411,11 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     // the cells
     CGFloat ch = [self cell:0].size.height;
     CGFloat size = std::clamp(ch * 0.55, 8.0, 14.0);
+    // The text shrinks until the longest name fits its cell beside the number, down to 7 points.
+    if (_longest > 0) {
+        CGFloat digits = [@"000" sizeWithAttributes:@{NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:8.5 weight:NSFontWeightRegular]}].width;
+        size = std::max(7.0, std::min(size, ([self cell:0].size.width - 16) * 10 / (_longest + digits)));
+    }
     NSFont* nameFont = [NSFont systemFontOfSize:size];
     NSFont* numberFont = [NSFont monospacedDigitSystemFontOfSize:size * 0.85 weight:NSFontWeightRegular];
     NSMutableParagraphStyle* clip = [[NSMutableParagraphStyle alloc] init];
@@ -2548,8 +2589,8 @@ static const CGFloat browser_bar = 34, browser_head = 18;
         _programStep.appearance = _loupeButton.appearance;
         _programStep.toolTip = @"Previous or next program: one step of the data dial (on the PLAY PROGRAM page, the program).";
         [self addSubview:_programStep];
-        NSImage* list = [NSImage imageWithSystemSymbolName:@"list.bullet.rectangle" accessibilityDescription:@"Programs"];
-        _browserButton = [NSButton buttonWithTitle:@"Programs" image:list target:self action:@selector(toggleBrowser:)];
+        NSImage* list = [NSImage imageWithSystemSymbolName:@"list.bullet.rectangle" accessibilityDescription:@"Browser"];
+        _browserButton = [NSButton buttonWithTitle:@"Browser" image:list target:self action:@selector(toggleBrowser:)];
         [_browserButton setButtonType:NSButtonTypePushOnPushOff];
         _browserButton.bezelStyle = NSBezelStyleRounded;
         _browserButton.controlSize = NSControlSizeSmall;

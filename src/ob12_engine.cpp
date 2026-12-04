@@ -144,6 +144,7 @@ struct Host {
 struct Engine::Impl {
     std::atomic<uint64_t> notes_held[2] = {{0}, {0}};  // a bit per MIDI note, see Engine::note_held
     std::atomic<bool> one_channel{false};  // see Engine::all_channels
+    std::atomic<int> wheel_in[2] = {{8192}, {0}};  // see Engine::wheel
     master::Master* m = nullptr;
     slave::Slave* s = nullptr;
     Host host[5];
@@ -723,6 +724,8 @@ void Engine::midi(const uint8_t* bytes, int count) {
         if (kind == 0x90 && bytes[i + 2]) half |= 1ull << (n & 63);
         else if (kind == 0x80 || kind == 0x90) half &= ~(1ull << (n & 63));
         else if (kind == 0xb0 && (n == 120 || n == 123)) { impl->notes_held[0] = 0; impl->notes_held[1] = 0; }
+        else if (kind == 0xe0) impl->wheel_in[0] = n | (bytes[i + 2] & 127) << 7;
+        else if (kind == 0xb0 && n == 1) impl->wheel_in[1] = bytes[i + 2] & 127;
         i += length;
     }
     if (!one.empty()) bytes = one.data();
@@ -731,6 +734,7 @@ void Engine::midi(const uint8_t* bytes, int count) {
     impl->input_waiting = true;
 }
 
+int Engine::wheel(int which) const { return impl->wheel_in[which == 1].load(); }
 bool Engine::note_held(int note) const { return note >= 0 && note < 128 && (impl->notes_held[note >> 6] >> (note & 63) & 1); }
 
 void Engine::set_pot(int channel, int mux, int value) {

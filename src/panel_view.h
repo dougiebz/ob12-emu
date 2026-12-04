@@ -23,6 +23,9 @@ public:
     // Follow the host's tempo: a user setting (host_clock.txt, off as it comes), set on the preferences
     // page. On: the plug-in sends the tempo as MIDI clock, and the page sets the unit to follow it.
     static bool host_clock();
+    // Every MIDI channel plays the unit: a user setting (all_channels.txt, on as it comes), set on the
+    // preferences page. On: the plug-in puts notes and controllers of any channel on channel 1.
+    static bool all_channels();
 
 private:
     struct Impl;

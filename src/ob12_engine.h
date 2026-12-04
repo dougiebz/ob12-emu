@@ -15,6 +15,9 @@ public:
     void run(int32_t* frames, int n);
 
     void midi(const uint8_t* bytes, int count);          // into the Master's MIDI input  (31250 baud, a .syx whole)
+    // Channel messages of every channel go in on channel 1 (off as the engine comes): for a host that
+    // keeps the keyboard's own channel while the unit hears one.
+    void all_channels(bool on);
     bool note_held(int note) const;                      // a note on has come in on any channel and no note off yet: for a keyboard display
 
     // The Master's flash (29F800, 1 MB) is the unit's only memory that survives switching off:

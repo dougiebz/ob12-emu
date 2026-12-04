@@ -81,6 +81,7 @@ int main(int argc, char** argv) {
         while (!stop) {
             if (midi) {
                 int n = live_midi_read(bytes, sizeof bytes);
+                engine.all_channels(PanelView::all_channels());  // a setting of the preferences page
                 if (n) engine.midi(bytes, n);
             }
             engine.run(frames.data(), 480);

@@ -131,6 +131,7 @@ struct Instrument {
     std::atomic<float> host_tempo{0};
     double clock_phase = 0;
     void run_block(int32_t* block) {
+        engine->all_channels(PanelView::all_channels());  // a setting of the preferences page
         float tempo = PanelView::host_clock() ? host_tempo.load(std::memory_order_relaxed) : 0;
         if (tempo <= 0) { clock_phase = 0; engine->run(block, 240); return; }
         for (int part = 0; part < 5; part++) {

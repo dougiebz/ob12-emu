@@ -18,6 +18,9 @@ public:
     // Channel messages of every channel go in on channel 1 (off as the engine comes): for a host that
     // keeps the keyboard's own channel while the unit hears one.
     void all_channels(bool on);
+    // The wheels as MIDI IN last moved them, for a display: 0 the pitch wheel, 0 to 16383 with 8192 at
+    // rest; 1 the modulation wheel, 0 to 127. Any channel.
+    int wheel(int which) const;
     bool note_held(int note) const;                      // a note on has come in on any channel and no note off yet: for a keyboard display
 
     // The Master's flash (29F800, 1 MB) is the unit's only memory that survives switching off:

@@ -1220,6 +1220,11 @@ struct PanelView::Impl {
     void draw_bottom(float s) {
         // The ground is the art layer's: Panel C is drawn on it, right of the wheels.
         auto rect = [&](float x0, float y0, float x1, float y1) { return D2D1::RectF(x0 * s, y0 * s, x1 * s, y1 * s); };
+        // The wheels stand where MIDI IN last put them, unless the mouse holds one.
+        if (!wheel_drag) {
+            pitch_pos = std::max(-1.f, (engine.wheel(0) - 8192) / 8191.f);
+            mod_pos = engine.wheel(1) / 127.f;
+        }
         // The wheels in their wells, the ribbon.
         for (int i = 0; i < 2; i++) {
             float x = i ? mod_x : pitch_x, at = i ? mod_pos : (pitch_pos + 1) / 2;
@@ -1492,7 +1497,8 @@ struct PanelView::Impl {
         text(head, L"DISPLAY AND LAMPS", 22, 128, 300, 12, dim);
         for (int i = 0; i < panel_skin_count; i++) {
             const float tw = std::min(108.f, 606.f / panel_skin_count - 12);  // the row keeps clear of the right-hand column
-            float x = 22 + i * (tw + 12), y = 144;
+            const int place = i == panel_skin_count - 1 ? 0 : i + 1;  // the last, LCD green, stands first; the stored numbers stay
+            float x = 22 + place * (tw + 12), y = 144;
             const PanelSkin& k = panel_skins[i];
             brush->SetColor(color(0xff222327));
             target->FillRoundedRectangle(D2D1::RoundedRect(box(x, y, tw, th), 4 * u, 4 * u), brush);

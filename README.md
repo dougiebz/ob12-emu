@@ -5,7 +5,7 @@
 Work on top of Tuth's emulator. This branch has all of it; the fixes and the display colors are offered upstream
 as pull requests 4, 5 and 6.
 
-- **Formats:** CLAP on Windows and macOS, VST3 on macOS, beside the author's Windows VST3 and olivierfloury-eng's
+- **Formats:** CLAP on Windows and macOS, VST3 on macOS, beside the author's Windows VST3 and hjprod's
   macOS Audio Unit and standalone app.
 - **Display and lamps:** Original, four OLED colors (green, amber, red, white) and LCD green.
 - **Panel colors:** Original, Modern dark, Light, Honeybee, Redline.

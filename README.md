@@ -11,8 +11,15 @@ as pull requests 4, 5 and 6.
 - **Panel colors:** Original, Modern dark, Light, Honeybee, Redline.
 - **Photo panel:** surface, knobs, slider caps and keys drawn from images in an optional `skin` folder beside the `rom`
   folder. The images are in [`skin/`](skin/), with where to copy them.
-- **Keyboard section:** pitch and modulation wheels, the ribbon keys and 49 keys under the panel, switched on the
-  preferences page.
+- **Keyboard section:** pitch and modulation wheels, the ribbon with its keys and 49 keys under the panel, switched
+  on the preferences page. The keys and the wheels move with MIDI IN. The ribbon plays from the mouse: it sets the
+  Master's ribbon line (ADC 0, mux 0 on the Panel C sheet), in programs that assign it. Wheel mode, keyboard sense,
+  relative and hold take the mouse there too.
+- **MIDI:** notes and controllers of every channel play the unit, for hosts that keep the keyboard's own channel
+  (a checkbox, on as it comes). The two tap tempo keys work. With FOLLOW HOST TEMPO the host's tempo goes in as
+  MIDI clock and the unit's RX CLOCK page is set to follow.
+- **Project state:** VST3, CLAP and Audio Unit keep the whole machine in the host's project, the same bytes on
+  Windows and macOS.
 - **Preferences page:** panel, display, output gain, size, keyboard section, the sysex and memory actions, and the
   credits. Opened from the gear or the right-click menu.
 - **Fixes:** bounds checks in the panel art loader and the MIDI file sysex reader; the machine keeps running when the
@@ -20,6 +27,7 @@ as pull requests 4, 5 and 6.
 
 ![Photo panel, LCD green, keyboard section](docs/fork/photo_lcd_green.jpg)
 ![Preferences page](docs/fork/preferences.jpg)
+![Keyboard section, the ribbon held](docs/fork/keyboard_ribbon.jpg)
 ![Modern dark, OLED white](docs/fork/modern_dark_oled_white.jpg)
 ![Honeybee, OLED amber](docs/fork/honeybee_oled_amber.jpg)
 ![Redline, OLED red](docs/fork/redline_oled_red.jpg)

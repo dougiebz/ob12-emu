@@ -2522,6 +2522,9 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     BOOL _closingForGood; // the editor goes away: closing the window is not the user turning it off
     id _activationObserver;
     BOOL _dirty;          // something changed: the next frame redraws the whole panel
+    BOOL _gripDrag;       // the grip at the bar's right end is being pulled
+    CGFloat _gripFromX;   // the mouse on screen and the width when the pull began
+    int _gripFromWidth;
     long _tick;
     BOOL _wasShown;       // the view was on screen at the last tick
     long _shownAt;        // the tick it came back on screen
@@ -2741,7 +2744,7 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     if (_programStep) {  // at the right end of the bar
         [_programStep sizeToFit];
         NSSize p = _programStep.frame.size;
-        [_programStep setFrameOrigin:NSMakePoint(_art->width - p.width - 10, _art->height + (strip_height - p.height) / 2)];
+        [_programStep setFrameOrigin:NSMakePoint(_art->width - p.width - 30, _art->height + (strip_height - p.height) / 2)];  // the grip stands right of it
         if (_browserButton) {
             NSSize q = _browserButton.frame.size;
             [_browserButton setFrameOrigin:NSMakePoint(NSMinX(_programStep.frame) - q.width - 8, _art->height + (strip_height - q.height) / 2)];
@@ -3027,6 +3030,15 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     // Only when it fits before the program buttons.
     if (!_programStep || x + size.width + 12 <= NSMinX((_settingsButton ?: _browserButton ?: _programStep).frame))
         [hint drawAtPoint:NSMakePoint(x, _art->height + (strip_height - size.height) / 2) withAttributes:attrs];
+    // The grip: pull it to size the editor.
+    CGContextSetRGBStrokeColor(c, 0.62f, 0.62f, 0.64f, 1);
+    CGContextSetLineWidth(c, 1.5f);
+    CGFloat gx = _art->width - 6, gy = _art->height + strip_height - 6;
+    for (int i = 1; i <= 3; i++) {
+        CGContextMoveToPoint(c, gx - i * 5, gy);
+        CGContextAddLineToPoint(c, gx, gy - i * 5);
+    }
+    CGContextStrokePath(c);
 }
 
 - (NSPoint)at:(NSEvent*)event { return [self convertPoint:event.locationInWindow fromView:nil]; }
@@ -3034,6 +3046,12 @@ static const CGFloat browser_bar = 34, browser_head = 18;
 - (void)mouseDown:(NSEvent*)event {
     if (event.modifierFlags & NSEventModifierFlagControl) { [self rightMouseDown:event]; return; }
     NSPoint p = [self at:event];
+    if (p.y >= _art->height && p.x >= _art->width - 26) {  // the grip
+        _gripDrag = YES;
+        _gripFromX = NSEvent.mouseLocation.x;
+        _gripFromWidth = _art->width;
+        return;
+    }
     if (p.y >= _art->height) return;  // the bar under the panel
     _dirty = YES;
     if (_art->prefs_open) {
@@ -3048,6 +3066,12 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     _art->mouse_down(p.x, p.y);
 }
 - (void)mouseDragged:(NSEvent*)event {
+    if (_gripDrag) {  // the width follows the mouse in steps, the height goes with it
+        int width = std::clamp(_gripFromWidth + (int)lround(NSEvent.mouseLocation.x - _gripFromX), min_width, 6000);
+        width -= width % 8;
+        if (width != _art->width) [self fitWidth:width];
+        return;
+    }
     NSPoint p = [self at:event];
     _mouse = p;
     if (_art->prefs_open) return;
@@ -3064,6 +3088,12 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     _partDirty = CGRectUnion(CGRectUnion(_partDirty, before), now);
 }
 - (void)mouseUp:(NSEvent*)event {
+    if (_gripDrag) {
+        _gripDrag = NO;
+        save_width(_art->width);
+        _dirty = YES;
+        return;
+    }
     _mouse = [self at:event];
     _art->mouse_up();
     _dirty = YES;

@@ -2192,6 +2192,8 @@ bool name_matches(const std::vector<std::string>& words, const std::string& fold
     int _selected;  // the keyboard's cell: arrows move it and load the program there
     NSSearchField* _search;
     NSButton* _done;
+    int _bank;                 // the bank on screen, 0 A, 1 B
+    NSSegmentedControl* _bankPick;
     NSString* _note;
 }
 
@@ -2217,6 +2219,13 @@ static const CGFloat browser_bar = 34, browser_head = 18;
         _done.keyEquivalent = @"\e";
         [_done sizeToFit];
         [self addSubview:_done];
+        _bankPick = [NSSegmentedControl segmentedControlWithLabels:@[@"Bank A", @"Bank B"] trackingMode:NSSegmentSwitchTrackingSelectOne
+                                                              target:self action:@selector(bankPicked:)];
+        _bankPick.controlSize = NSControlSizeSmall;
+        _bankPick.font = _search.font;
+        _bankPick.selectedSegment = 0;
+        [_bankPick sizeToFit];
+        [self addSubview:_bankPick];
         self.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
         [self layoutBar];
     }
@@ -2236,6 +2245,17 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     NSSize d = _done.frame.size;
     [_done setFrameOrigin:NSMakePoint(self.bounds.size.width - d.width - 10, (browser_bar - d.height) / 2)];
     [_search setFrameOrigin:NSMakePoint(NSMinX(_done.frame) - _search.frame.size.width - 12, (browser_bar - 22) / 2)];
+    NSSize b = _bankPick.frame.size;
+    [_bankPick setFrameOrigin:NSMakePoint(NSMinX(_search.frame) - b.width - 12, (browser_bar - b.height) / 2)];
+}
+
+- (void)bankPicked:(id)sender { [self showBank:(int)_bankPick.selectedSegment]; }
+- (void)showBank:(int)bank {
+    if (bank == _bank || bank < 0 || bank > 1) return;
+    _bank = bank;
+    _bankPick.selectedSegment = bank;
+    _hover = _pressed = -1;
+    [self setNeedsDisplay:YES];
 }
 
 - (void)updateTrackingAreas {
@@ -2260,6 +2280,7 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     if (index == _current) return;
     _current = index;
     if (_selected < 0) _selected = index;
+    if (index >= 0 && index < program_count) [self showBank:index / 128];  // the bank of the program in use
     [self setNeedsDisplay:YES];
 }
 
@@ -2287,6 +2308,7 @@ static const CGFloat browser_bar = 34, browser_head = 18;
         if (![self matches:index]) continue;
         int was = _selected;
         _selected = index;
+        [self showBank:index / 128];
         if (was >= 0) [self setNeedsDisplayInRect:NSInsetRect([self cell:was], -2, -2)];
         [self setNeedsDisplayInRect:NSInsetRect([self cell:index], -2, -2)];
         if (self.pick) self.pick(index);
@@ -2363,17 +2385,23 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     }
     int found = 0;
     for (int i = 0; i < program_count; i++) found += (_match[i] = name_matches(words, folded[i], false));
-    if (found) return;
-    _near = true;
-    for (int i = 0; i < program_count; i++) _match[i] = name_matches(words, folded[i], true);
+    if (!found) {
+        _near = true;
+        for (int i = 0; i < program_count; i++) _match[i] = name_matches(words, folded[i], true);
+    }
+    // With every match in the other bank, that bank comes on screen.
+    int here = 0, there = 0;
+    for (int i = 0; i < program_count; i++) if (_match[i]) (i / 128 == _bank ? here : there)++;
+    if (!here && there) [self showBank:1 - _bank];
 }
 - (void)closed:(id)sender { if (self.close) self.close(); }
 
 - (NSRect)cell:(int)index {
     CGFloat top = browser_bar + browser_head, w = self.bounds.size.width, h = self.bounds.size.height - top - 4;
     int bank = index / 128, i = index % 128, col = i / 16, row = i % 16;
-    CGFloat cw = (w - 30) / 16.0, ch = h / 16.0;
-    CGFloat x = 10 + (bank * 8 + col) * cw + bank * 10;
+    if (bank != _bank) return NSZeroRect;  // one bank at a time
+    CGFloat cw = (w - 20) / 8.0, ch = h / 16.0;
+    CGFloat x = 10 + col * cw;
     return NSMakeRect(x, top + row * ch, cw - 2, ch - 1);
 }
 
@@ -2404,17 +2432,14 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     // the bank headings
     NSDictionary* head = @{NSFontAttributeName: [NSFont systemFontOfSize:10 weight:NSFontWeightSemibold],
                            NSForegroundColorAttributeName: NSColor.tertiaryLabelColor};
-    for (int bank = 0; bank < 2; bank++) {
-        NSRect first = [self cell:bank * 128];
-        [(bank ? @"BANK B" : @"BANK A") drawAtPoint:NSMakePoint(NSMinX(first), browser_bar + 2) withAttributes:head];
-    }
+    [(_bank ? @"BANK B" : @"BANK A") drawAtPoint:NSMakePoint(NSMinX([self cell:_bank * 128]), browser_bar + 2) withAttributes:head];
     // the cells
-    CGFloat ch = [self cell:0].size.height;
+    CGFloat ch = [self cell:_bank * 128].size.height;
     CGFloat size = std::clamp(ch * 0.55, 8.0, 14.0);
     // The text shrinks until the longest name fits its cell beside the number, down to 7 points.
     if (_longest > 0) {
         CGFloat digits = [@"000" sizeWithAttributes:@{NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:8.5 weight:NSFontWeightRegular]}].width;
-        size = std::max(7.0, std::min(size, ([self cell:0].size.width - 16) * 10 / (_longest + digits)));
+        size = std::max(7.0, std::min(size, ([self cell:_bank * 128].size.width - 16) * 10 / (_longest + digits)));
     }
     NSFont* nameFont = [NSFont systemFontOfSize:size];
     NSFont* numberFont = [NSFont monospacedDigitSystemFontOfSize:size * 0.85 weight:NSFontWeightRegular];
@@ -2879,6 +2904,8 @@ static const CGFloat browser_bar = 34, browser_head = 18;
 // The window lives with the editor: it goes when the editor closes and comes back with it.
 - (void)viewDidMoveToWindow {
     [super viewDidMoveToWindow];
+    if (self.window && getenv("OB12_PANEL_BROWSER") && !_browser)  // study: a picture of the browser
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (self.window && !self->_browser) [self toggleBrowser:nil]; });
     if (self.window) {  // the editor opens: the app in front now is the host
         NSRunningApplication* front = NSWorkspace.sharedWorkspace.frontmostApplication;
         if (front) _hostPid = front.processIdentifier;

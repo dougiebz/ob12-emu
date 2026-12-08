@@ -11,7 +11,8 @@ struct PanelCredit {
 
 constexpr PanelCredit panel_credits[] = {
     {"Tuth", "github.com/Tuth", "The emulator: both CPUs and the five DSPs running the original firmware, the engine, the Windows VST3 and its panel."},
-    {"dougiebz", "github.com/dougiebz", "CLAP; macOS VST3; display, lamp and panel colors; photo skin; preferences page; keyboard section; file checks; idle-host fix."},
+    {"dougiebz", "github.com/dougiebz", "CLAP; macOS VST3; panel, display and lamp colors; photo skin; preferences page; keyboard section with wheels, ribbon and keys."},
+    {"", "", "Project state; tap tempo; follow host tempo; all MIDI channels; file checks; idle-host fix; macOS redraw, sizing grip and browser banks."},
     {"hjprod", "github.com/hjprod", "macOS: the Audio Unit, the standalone app and their installer, the Cocoa panel, the magnifier, the LCD window and the program browser."},
     {"R. Belmont", "github.com/mamedev/mame", "The F2MC-16 CPU core, from MAME (BSD-3-Clause)."},
     {"Adafruit Industries", "github.com/adafruit/Adafruit-GFX-Library", "The 5x7 display glyphs, from the Adafruit GFX Library (BSD)."},

@@ -5,6 +5,8 @@
 Work on top of Tuth's emulator. This branch has all of it; the fixes and the display colors are offered upstream
 as pull requests 4, 5 and 6.
 
+- **Downloads:** builds for Windows x64 and macOS, without the firmware files, are under
+  [Releases](https://github.com/dougiebz/ob12-emu/releases).
 - **Formats:** CLAP on Windows and macOS, VST3 on macOS, beside the author's Windows VST3 and hjprod's
   macOS Audio Unit and standalone app.
 - **Display and lamps:** Original, four OLED colors (green, amber, red, white) and LCD green.

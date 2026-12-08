@@ -22,8 +22,17 @@ as pull requests 4, 5 and 6.
   Windows and macOS.
 - **Preferences page:** panel, display, output gain, size, keyboard section, the sysex and memory actions, and the
   credits. Opened from the gear or the right-click menu.
-- **Fixes:** bounds checks in the panel art loader and the MIDI file sysex reader; the machine keeps running when the
-  host stops asking for audio; the data dial is dragged up and down.
+- **Fixes:**
+  - bounds checks in the panel art loader and the MIDI file sysex reader;
+  - the machine keeps running when the host stops asking for audio;
+  - the data dial is dragged up and down;
+  - the two tap tempo keys work (the keys and the Master's PPG0 timer were missing);
+  - a keyboard that sends on another MIDI channel plays the unit;
+  - the keyboard section's keys and wheels follow MIDI IN, its ribbon plays, and wheel mode, keyboard sense,
+    relative and hold take the mouse there;
+  - the firmware is found in the user folder, and a notice says so when it is missing;
+  - macOS: the panel is drawn whole when its window comes back; an Audio Unit window can be sized where the host
+    gives it no corner to pull; program names fit in the browser.
 
 ![Photo panel, LCD green, keyboard section](docs/fork/photo_lcd_green.jpg)
 ![Preferences page](docs/fork/preferences.jpg)

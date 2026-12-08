@@ -2193,7 +2193,6 @@ bool name_matches(const std::vector<std::string>& words, const std::string& fold
     NSSearchField* _search;
     NSButton* _done;
     int _bank;                 // the bank on screen, 0 A, 1 B
-    NSSegmentedControl* _bankPick;
     NSString* _note;
 }
 
@@ -2219,13 +2218,6 @@ static const CGFloat browser_bar = 34, browser_head = 18;
         _done.keyEquivalent = @"\e";
         [_done sizeToFit];
         [self addSubview:_done];
-        _bankPick = [NSSegmentedControl segmentedControlWithLabels:@[@"Bank A", @"Bank B"] trackingMode:NSSegmentSwitchTrackingSelectOne
-                                                              target:self action:@selector(bankPicked:)];
-        _bankPick.controlSize = NSControlSizeSmall;
-        _bankPick.font = _search.font;
-        _bankPick.selectedSegment = 0;
-        [_bankPick sizeToFit];
-        [self addSubview:_bankPick];
         self.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
         [self layoutBar];
     }
@@ -2245,15 +2237,13 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     NSSize d = _done.frame.size;
     [_done setFrameOrigin:NSMakePoint(self.bounds.size.width - d.width - 10, (browser_bar - d.height) / 2)];
     [_search setFrameOrigin:NSMakePoint(NSMinX(_done.frame) - _search.frame.size.width - 12, (browser_bar - 22) / 2)];
-    NSSize b = _bankPick.frame.size;
-    [_bankPick setFrameOrigin:NSMakePoint(NSMinX(_search.frame) - b.width - 12, (browser_bar - b.height) / 2)];
 }
 
-- (void)bankPicked:(id)sender { [self showBank:(int)_bankPick.selectedSegment]; }
+// The two banks as tabs in the bar, right of the title.
+- (NSRect)bankTab:(int)bank { return NSMakeRect(92 + bank * 126, (browser_bar - 26) / 2, 118, 26); }
 - (void)showBank:(int)bank {
     if (bank == _bank || bank < 0 || bank > 1) return;
     _bank = bank;
-    _bankPick.selectedSegment = bank;
     _hover = _pressed = -1;
     [self setNeedsDisplay:YES];
 }
@@ -2428,7 +2418,27 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     NSString* line = _note ?: (_near ? @"No exact match: close matches" : now);
     NSDictionary* info = @{NSFontAttributeName: [NSFont systemFontOfSize:12],
                            NSForegroundColorAttributeName: _note ? NSColor.systemOrangeColor : NSColor.secondaryLabelColor};
-    [line drawAtPoint:NSMakePoint(100, (browser_bar - 15) / 2) withAttributes:info];
+    // Only when it fits between the tabs and the search field.
+    CGFloat lineX = NSMaxX([self bankTab:1]) + 16;
+    if (lineX + [line sizeWithAttributes:info].width + 12 <= NSMinX(_search.frame))
+        [line drawAtPoint:NSMakePoint(lineX, (browser_bar - 15) / 2) withAttributes:info];
+    for (int bank = 0; bank < 2; bank++) {
+        NSRect tab = [self bankTab:bank];
+        bool on = bank == _bank;
+        [(on ? [NSColor colorWithSRGBRed:0.965 green:0.769 blue:0.086 alpha:1] : [NSColor colorWithWhite:0.20 alpha:1]) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:tab xRadius:5 yRadius:5] fill];
+        if (!on) {
+            [[NSColor colorWithWhite:0.42 alpha:1] setStroke];
+            NSBezierPath* edge = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(tab, 0.5, 0.5) xRadius:5 yRadius:5];
+            edge.lineWidth = 1;
+            [edge stroke];
+        }
+        NSDictionary* ta = @{NSFontAttributeName: [NSFont boldSystemFontOfSize:14],
+                             NSForegroundColorAttributeName: on ? [NSColor colorWithWhite:0.08 alpha:1] : [NSColor colorWithWhite:0.92 alpha:1]};
+        NSString* name = bank ? @"BANK B" : @"BANK A";
+        NSSize ts = [name sizeWithAttributes:ta];
+        [name drawAtPoint:NSMakePoint(NSMidX(tab) - ts.width / 2, NSMidY(tab) - ts.height / 2) withAttributes:ta];
+    }
     // the bank headings
     NSDictionary* head = @{NSFontAttributeName: [NSFont systemFontOfSize:10 weight:NSFontWeightSemibold],
                            NSForegroundColorAttributeName: NSColor.tertiaryLabelColor};
@@ -2489,6 +2499,9 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     _hover = -1;
 }
 - (void)mouseDown:(NSEvent*)event {
+    NSPoint at = [self convertPoint:event.locationInWindow fromView:nil];
+    for (int bank = 0; bank < 2; bank++)
+        if (NSPointInRect(at, [self bankTab:bank])) { [self showBank:bank]; return; }
     _pressed = [self indexAt:[self convertPoint:event.locationInWindow fromView:nil]];
     if (_pressed >= 0) [self setNeedsDisplayInRect:[self cell:_pressed]];
 }

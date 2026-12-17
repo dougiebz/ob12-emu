@@ -2529,6 +2529,7 @@ static const CGFloat browser_bar = 34, browser_head = 18;
 - (float)aspect;
 // With a request set, the size menu asks the owner for the new width instead of resizing the view.
 - (void)setWidthRequest:(std::function<void(int)>)request;
+- (void)setClockTick:(std::function<void()>)tick;
 @end
 
 @implementation OB12_PANEL_CLASS {
@@ -2537,6 +2538,7 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     std::unique_ptr<PanelArt> _art;
     NSTimer* _timer;
     std::function<void(int)> _widthRequest;
+    std::function<void()> _clockTick;
     int _skinShown;       // the colours last drawn
     LoupeSettings _loupe;
     NSPoint _mouse;          // the pointer, view units
@@ -2577,6 +2579,7 @@ static const CGFloat browser_bar = 34, browser_head = 18;
 
 - (float)aspect { return _art->aspect(); }
 - (void)setWidthRequest:(std::function<void(int)>)request { _widthRequest = std::move(request); }
+- (void)setClockTick:(std::function<void()>)tick { _clockTick = std::move(tick); }
 
 - (instancetype)initWithMachine:(ob12mac::MachineRef)machine {
     std::unique_ptr<PanelArt> art(new PanelArt(*machine.engine));
@@ -2683,6 +2686,7 @@ static const CGFloat browser_bar = 34, browser_head = 18;
     CGRect keys = _art->step_keys();
     if (!CGRectIsNull(keys)) _partDirty = CGRectUnion(_partDirty, keys);
     _tick++;
+    if (_clockTick) _clockTick();
     // Back on screen after the host hid the window, another window covered it or the app was left and
     // come back to: the system can show the view without asking it to draw, and only the pieces that
     // change (the lamps) would appear, the rest staying blank (seen in Ableton Live). So the whole view
@@ -3395,6 +3399,7 @@ void PanelView::resize(int width, int height) {
 }
 float PanelView::aspect() const { return [impl->view aspect]; }
 int PanelView::extra_height() const { return strip_height; }
+void PanelView::on_clock(std::function<void()> tick) { [impl->view setClockTick:std::move(tick)]; }
 void PanelView::on_width_request(std::function<void(int)> request) { [impl->view setWidthRequest:std::move(request)]; }
 
 // ---------------------------------------------------------------- the view factory

@@ -15,6 +15,7 @@ public:
     float aspect() const;  // width over height of the art
     int extra_height() const;  // what the view adds under the art at any size: 0, or the macOS panel's bar
     // The right click menu offers sizes; the owner resizes the window and calls resize().
+    void on_clock(std::function<void()> tick);  // called at the panel's own clock while it is open, on the window's thread
     void on_width_request(std::function<void(int width)> request);
     static constexpr int base_width = 1500;  // the 100% size
     // Output gain, 0 to +24 dB in whole dB, after the analog stage at the very end of the chain. A user

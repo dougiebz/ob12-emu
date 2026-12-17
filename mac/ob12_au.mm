@@ -74,6 +74,22 @@ struct Plugin {
     std::vector<float> own[2];
     std::string preset_name = "Untitled";
     SInt32 preset_number = -1;
+    // The unit's 256 programs as factory presets; the host gets pointers into this list, so it is made once.
+    std::vector<AUPreset> programs;
+    int program_waiting = -1;  // picked before there is a machine; under instrument_lock
+    const std::vector<AUPreset>& factory_presets() {
+        std::lock_guard<std::mutex> hold(instrument_lock);
+        if (programs.empty()) {
+            std::vector<std::string> names = ob12programs::names(instrument ? instrument->engine.get() : nullptr, ob12mac::rom_folder(), ob12mac::support_folder(false) + "/flash.bin");
+            for (int i = 0; i < ob12programs::count; i++) programs.push_back({i, CFStringCreateWithCString(nullptr, names[i].c_str(), kCFStringEncodingASCII)});
+        }
+        return programs;
+    }
+    void call_program(int program) {
+        std::lock_guard<std::mutex> hold(instrument_lock);
+        if (instrument) instrument->program.choose(program, true); else program_waiting = program;
+    }
+    ~Plugin() { for (AUPreset& p : programs) if (p.presetName) CFRelease(p.presetName); }
     HostCallbackInfo host = {};
 
     std::mutex instrument_lock;
@@ -94,7 +110,9 @@ struct Plugin {
             if (fresh->start()) {
                 instrument = fresh;
                 live.store(fresh.get(), std::memory_order_release);
-                if (!project_state.empty()) fresh->load_state(project_state.data(), project_state.size());
+                if (program_waiting >= 0) fresh->program.choose(program_waiting, true);
+                else if (!project_state.empty()) fresh->load_state(project_state.data(), project_state.size());
+                program_waiting = -1;
             }
         }
         return instrument;
@@ -165,6 +183,9 @@ OSStatus property_info(Plugin* p, AudioUnitPropertyID id, AudioUnitScope scope, 
     case kAudioUnitProperty_CocoaUI:
         if (scope != kAudioUnitScope_Global) return kAudioUnitErr_InvalidScope;
         size = sizeof(AudioUnitCocoaViewInfo); return noErr;
+    case kAudioUnitProperty_FactoryPresets:
+        if (scope != kAudioUnitScope_Global) return kAudioUnitErr_InvalidScope;
+        size = sizeof(CFArrayRef); return noErr;
     case kAudioUnitProperty_PresentPreset:
         if (scope != kAudioUnitScope_Global) return kAudioUnitErr_InvalidScope;
         size = sizeof(AUPreset); writable = true; return noErr;
@@ -233,6 +254,12 @@ OSStatus get_property(Plugin* p, AudioUnitPropertyID id, AudioUnitScope scope, A
         CFRetain(info->mCocoaAUViewClass[0]);
         return noErr;
     }
+    case kAudioUnitProperty_FactoryPresets: {
+        CFMutableArrayRef list = CFArrayCreateMutable(nullptr, ob12programs::count, nullptr);
+        for (const AUPreset& preset : p->factory_presets()) CFArrayAppendValue(list, &preset);
+        *(CFArrayRef*)data = list;
+        return noErr;
+    }
     case kAudioUnitProperty_PresentPreset: {
         AUPreset* preset = (AUPreset*)data;
         preset->presetNumber = p->preset_number;
@@ -275,6 +302,7 @@ OSStatus set_property(Plugin* p, AudioUnitPropertyID id, AudioUnitScope scope, A
         if ([state isKindOfClass:[NSData class]] && state.length) {
             std::lock_guard<std::mutex> hold(p->instrument_lock);
             p->project_state.assign((const uint8_t*)state.bytes, (const uint8_t*)state.bytes + state.length);
+            p->program_waiting = -1;
             if (p->instrument) p->instrument->load_state(p->project_state.data(), p->project_state.size());
         }
         p->preset_number = -1;
@@ -318,7 +346,13 @@ OSStatus set_property(Plugin* p, AudioUnitPropertyID id, AudioUnitScope scope, A
     }
     case kAudioUnitProperty_PresentPreset: {
         const AUPreset* preset = (const AUPreset*)data;
+        if (preset->presetNumber >= ob12programs::count) return kAudioUnitErr_InvalidPropertyValue;
         p->preset_number = preset->presetNumber;
+        if (preset->presetNumber >= 0) {  // one of the unit's programs
+            p->preset_name = [(__bridge NSString*)p->factory_presets()[preset->presetNumber].presetName UTF8String];
+            p->call_program(preset->presetNumber);
+            return noErr;
+        }
         if (preset->presetName) {
             char text[256] = {};
             if (CFStringGetCString(preset->presetName, text, sizeof text, kCFStringEncodingUTF8)) p->preset_name = text;

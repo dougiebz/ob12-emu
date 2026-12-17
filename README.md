@@ -18,8 +18,11 @@ as pull requests 4, 5 and 6.
   Master's ribbon line (ADC 0, mux 0 on the Panel C sheet), in programs that assign it. Wheel mode, keyboard sense,
   relative and hold take the mouse there too.
 - **MIDI:** notes and controllers of every channel play the unit, for hosts that keep the keyboard's own channel
-  (a checkbox, on as it comes). The two tap tempo keys work. With FOLLOW HOST TEMPO the host's tempo goes in as
+  (a checkbox, on as it comes). Every knob and slider can have a controller, and every parameter has an NRPN: the
+  list and the one setting to make are in [docs/MIDI.md](docs/MIDI.md). The two tap tempo keys work. With FOLLOW HOST TEMPO the host's tempo goes in as
   MIDI clock and the unit's RX CLOCK page is set to follow.
+- **Programs in the host:** the unit's 256 programs by name, as a VST3 program list and parameter, CLAP presets and
+  Audio Unit factory presets.
 - **Project state:** VST3, CLAP and Audio Unit keep the whole machine in the host's project, the same bytes on
   Windows and macOS.
 - **Preferences page:** panel, display, output gain, size, keyboard section, the sysex and memory actions, and the

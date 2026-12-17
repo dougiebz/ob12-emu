@@ -14,6 +14,7 @@
 #include "pluginterfaces/vst/ivstevents.h"
 #include "pluginterfaces/vst/ivstmidicontrollers.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
+#include "pluginterfaces/vst/ivstunits.h"
 #include "pluginterfaces/vst/vsttypes.h"
 #include <algorithm>
 #include <atomic>
@@ -36,6 +37,11 @@ namespace {
 // VST3 hands controllers to a plug-in as parameters, found through IMidiMapping: ids 0..127 are
 // CC 0..127, 128 channel pressure, 129 pitch bend. They are hidden from the host's parameter list.
 const int midi_params = kCountCtrlNumber;  // 130
+// One more parameter, shown: the unit's program, 256 steps with the programs' names. It is the root
+// unit's program list, so a host with a preset menu for VST3 programs fills it from here, and any other
+// host shows it as a parameter.
+const ParamID program_param = 1000;
+const ProgramListID program_list = 1;
 
 const TUID class_id = INLINE_UID(0x0B120B12, 0x6F1C4A3E, 0x9D27C5A8, 0x12DA5F70);
 
@@ -130,7 +136,7 @@ private:
     IPlugFrame* frame = nullptr;
 };
 
-class Facet final : public IEditController {
+class Facet final : public IEditController, public IUnitInfo {
 public:
     explicit Facet(Plugin& p) : plugin(p) {}
     tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override;
@@ -138,13 +144,22 @@ public:
     uint32 PLUGIN_API release() override;
     tresult PLUGIN_API initialize(FUnknown*) override { return kResultOk; }
     tresult PLUGIN_API terminate() override { return kResultOk; }
-    tresult PLUGIN_API setComponentState(IBStream*) override { return kResultOk; }
+    tresult PLUGIN_API setComponentState(IBStream*) override { return kResultOk; }  // the component has it: see getParamNormalized
     tresult PLUGIN_API setState(IBStream*) override { return kResultOk; }
     tresult PLUGIN_API getState(IBStream*) override { return kResultOk; }
-    int32 PLUGIN_API getParameterCount() override { return midi_params; }
+    int32 PLUGIN_API getParameterCount() override { return midi_params + 1; }
     tresult PLUGIN_API getParameterInfo(int32 index, ParameterInfo& info) override {
-        if (index < 0 || index >= midi_params) return kInvalidArgument;
+        if (index < 0 || index > midi_params) return kInvalidArgument;
         info = {};
+        if (index == midi_params) {
+            info.id = program_param;
+            copy_ascii(info.title, "Program");
+            copy_ascii(info.shortTitle, "Program");
+            info.stepCount = ob12programs::count - 1;
+            info.unitId = kRootUnitId;
+            info.flags = ParameterInfo::kCanAutomate | ParameterInfo::kIsList | ParameterInfo::kIsProgramChange;
+            return kResultOk;
+        }
         info.id = index;
         char name[32];
         if (index == kPitchBend) snprintf(name, sizeof name, "Pitch Bend");
@@ -157,18 +172,84 @@ public:
         info.flags = ParameterInfo::kIsHidden;
         return kResultOk;
     }
-    tresult PLUGIN_API getParamStringByValue(ParamID, ParamValue, String128) override { return kInvalidArgument; }
-    tresult PLUGIN_API getParamValueByString(ParamID, TChar*, ParamValue&) override { return kInvalidArgument; }
-    ParamValue PLUGIN_API normalizedParamToPlain(ParamID, ParamValue v) override { return v; }
-    ParamValue PLUGIN_API plainParamToNormalized(ParamID, ParamValue v) override { return v; }
-    ParamValue PLUGIN_API getParamNormalized(ParamID id) override { return id < (ParamID)midi_params ? values[id] : 0; }
-    tresult PLUGIN_API setParamNormalized(ParamID id, ParamValue v) override { if (id < (ParamID)midi_params) values[id] = v; return kResultOk; }
-    tresult PLUGIN_API setComponentHandler(IComponentHandler*) override { return kResultOk; }
+    tresult PLUGIN_API getParamStringByValue(ParamID id, ParamValue v, String128 text) override {
+        return id == program_param ? getProgramName(program_list, to_program(v), text) : kInvalidArgument;
+    }
+    // A program by its number, "A-001", or by its whole text.
+    tresult PLUGIN_API getParamValueByString(ParamID id, TChar* text, ParamValue& v) override {
+        if (id != program_param || !text) return kInvalidArgument;
+        std::string asked;
+        for (int i = 0; i < 127 && text[i]; i++) asked += (char)text[i];
+        for (int i = 0; i < ob12programs::count; i++)
+            if (asked.substr(0, 5) == ob12programs::number(i)) { v = from_program(i); return kResultOk; }
+        return kResultFalse;
+    }
+    ParamValue PLUGIN_API normalizedParamToPlain(ParamID id, ParamValue v) override { return id == program_param ? to_program(v) : v; }
+    ParamValue PLUGIN_API plainParamToNormalized(ParamID id, ParamValue v) override { return id == program_param ? from_program((int)v) : v; }
+    ParamValue PLUGIN_API getParamNormalized(ParamID id) override {
+        if (id == program_param) { follow_unit(); return from_program(chosen); }
+        return id < (ParamID)midi_params ? values[id] : 0;
+    }
+    tresult PLUGIN_API setParamNormalized(ParamID id, ParamValue v) override {
+        if (id == program_param) { follow_unit(); chosen = to_program(v); }
+        else if (id < (ParamID)midi_params) values[id] = v;
+        return kResultOk;
+    }
+    tresult PLUGIN_API setComponentHandler(IComponentHandler* h) override {
+        if (h) h->addRef();
+        if (handler) handler->release();
+        handler = h;
+        return kResultOk;
+    }
+
+    static int to_program(ParamValue v) { return std::clamp((int)(v * ob12programs::count), 0, ob12programs::count - 1); }
+    static ParamValue from_program(int program) { return std::clamp(program, 0, ob12programs::count - 1) / (ParamValue)(ob12programs::count - 1); }
+    void unit_changed();  // at the open editor's clock: the host is told of a program called up or stored on the panel
+
+    int32 PLUGIN_API getUnitCount() override { return 1; }
+    tresult PLUGIN_API getUnitInfo(int32 index, UnitInfo& info) override {
+        if (index) return kInvalidArgument;
+        info = {};
+        info.id = kRootUnitId;
+        info.parentUnitId = kNoParentUnitId;
+        copy_ascii(info.name, "OB-12");
+        info.programListId = program_list;
+        return kResultOk;
+    }
+    int32 PLUGIN_API getProgramListCount() override { return 1; }
+    tresult PLUGIN_API getProgramListInfo(int32 index, ProgramListInfo& info) override {
+        if (index) return kInvalidArgument;
+        info = {};
+        info.id = program_list;
+        copy_ascii(info.name, "Programs");
+        info.programCount = ob12programs::count;
+        return kResultOk;
+    }
+    tresult PLUGIN_API getProgramName(ProgramListID list, int32 index, String128 name) override;
+    tresult PLUGIN_API getProgramInfo(ProgramListID, int32, Steinberg::Vst::CString, String128) override { return kResultFalse; }
+    tresult PLUGIN_API hasProgramPitchNames(ProgramListID, int32) override { return kResultFalse; }
+    tresult PLUGIN_API getProgramPitchName(ProgramListID, int32, int16, String128) override { return kResultFalse; }
+    UnitID PLUGIN_API getSelectedUnit() override { return kRootUnitId; }
+    tresult PLUGIN_API selectUnit(UnitID unit) override { return unit == kRootUnitId ? kResultOk : kInvalidArgument; }
+    tresult PLUGIN_API getUnitByBus(MediaType type, BusDirection dir, int32 bus, int32, UnitID& unit) override {
+        if (bus || (type == kEvent) != (dir == kInput)) return kResultFalse;
+        unit = kRootUnitId;
+        return kResultTrue;
+    }
+    tresult PLUGIN_API setUnitProgramData(int32, int32, IBStream*) override { return kResultFalse; }
+    virtual ~Facet() { if (handler) handler->release(); }
     IPlugView* PLUGIN_API createView(FIDString name) override;
 
 private:
+    // The program parameter is the unit's program wherever it was called up; between a host's choice and
+    // the unit taking it, the choice.
+    void follow_unit();
     Plugin& plugin;
     ParamValue values[midi_params] = {};
+    IComponentHandler* handler = nullptr;
+    std::vector<std::string> names;  // as the host last had them
+    int chosen = 0, unit_had = -1, told = -1, settle = 0;
+    long writes = -1;
 };
 
 class Plugin final : public IComponent, public IAudioProcessor, public IProcessContextRequirements, public IMidiMapping {
@@ -177,7 +258,8 @@ public:
         if (FUnknownPrivate::iidEqual(iid, FUnknown::iid) || FUnknownPrivate::iidEqual(iid, IPluginBase::iid) || FUnknownPrivate::iidEqual(iid, IComponent::iid)) { addRef(); *obj = static_cast<IComponent*>(this); return kResultOk; }
         if (FUnknownPrivate::iidEqual(iid, IAudioProcessor::iid)) { addRef(); *obj = static_cast<IAudioProcessor*>(this); return kResultOk; }
         if (FUnknownPrivate::iidEqual(iid, IProcessContextRequirements::iid)) { addRef(); *obj = static_cast<IProcessContextRequirements*>(this); return kResultOk; }
-        if (FUnknownPrivate::iidEqual(iid, IEditController::iid)) { addRef(); *obj = &facet; return kResultOk; }
+        if (FUnknownPrivate::iidEqual(iid, IEditController::iid)) { addRef(); *obj = static_cast<IEditController*>(&facet); return kResultOk; }
+        if (FUnknownPrivate::iidEqual(iid, IUnitInfo::iid)) { addRef(); *obj = static_cast<IUnitInfo*>(&facet); return kResultOk; }
         if (FUnknownPrivate::iidEqual(iid, IMidiMapping::iid)) { addRef(); *obj = static_cast<IMidiMapping*>(this); return kResultOk; }
         *obj = nullptr;
         return kNoInterface;
@@ -225,6 +307,7 @@ public:
         int32 got = 0;
         while (stream->read(chunk.data(), (int32)chunk.size(), &got) == kResultOk && got > 0 && bytes.size() < (64u << 20)) bytes.insert(bytes.end(), chunk.begin(), chunk.begin() + got);
         std::lock_guard<std::mutex> hold(instrument_lock);
+        state_program = Engine::program_in_state(bytes.data(), bytes.size());
         project.set(bytes.data(), bytes.size(), instrument.get());
         return kResultOk;
     }
@@ -305,19 +388,28 @@ public:
             }
             // Hosts that pass raw MIDI (VSTHost) also feed the controller mapping; taking both sent
             // every bend and pressure twice. The mapping is used only by a host that sends no raw MIDI.
-            IParameterChanges* changes = raw_channel_messages ? nullptr : data.inputParameterChanges;
+            IParameterChanges* changes = data.inputParameterChanges;
             if (changes) {
                 int32 count = changes->getParameterCount();
                 for (int32 i = 0; i < count; i++) {
                     IParamValueQueue* queue = changes->getParameterData(i);
                     if (!queue) continue;
                     ParamID id = queue->getParameterId();
-                    if (id >= (ParamID)midi_params) continue;
+                    if (id == program_param) {
+                        int32 offset = 0;
+                        ParamValue v = 0;
+                        if (queue->getPointCount() > 0 && queue->getPoint(queue->getPointCount() - 1, offset, v) == kResultOk) inst->program.choose(Facet::to_program(v), false);
+                        continue;
+                    }
+                    if (id >= (ParamID)midi_params || raw_channel_messages) continue;
+                    // An NRPN is three controllers at one time, and the host's queues come in no order: the
+                    // number (99, 98) goes before the value (38).
+                    int rank = id >= 98 && id <= 101 ? 0 : 1 << 20;
                     for (int32 p = 0; p < queue->getPointCount(); p++) {
                         int32 offset = 0;
                         ParamValue v = 0;
                         if (queue->getPoint(p, offset, v) != kResultOk) continue;
-                        Message m{offset, order++, {}, 3};
+                        Message m{offset, rank + order++, {}, 3};
                         if (id == kPitchBend) {
                             int bend = std::clamp((int)std::lround(v * 16383), 0, 16383);
                             m.bytes[0] = 0xE0; m.bytes[1] = bend & 0x7f; m.bytes[2] = bend >> 7;
@@ -330,7 +422,7 @@ public:
                     }
                 }
             }
-            std::stable_sort(list.begin(), list.end(), [](const Message& a, const Message& b) { return a.offset < b.offset; });
+            std::stable_sort(list.begin(), list.end(), [](const Message& a, const Message& b) { return a.offset != b.offset ? a.offset < b.offset : a.order < b.order; });
             for (auto& m : list) {
                 if (!m.raw.empty()) inst->engine->midi(m.raw.data(), (int)m.raw.size());
                 else inst->engine->midi(m.bytes, m.count);
@@ -362,6 +454,15 @@ public:
         return kResultOk;
     }
 
+    // For the controller side: the unit's program (-1: no machine and no project), and the names.
+    int unit_program() {
+        std::lock_guard<std::mutex> hold(instrument_lock);
+        int now = instrument ? instrument->unit_program() : -1;
+        return now >= 0 ? now : state_program;
+    }
+    long flash_writes() { std::lock_guard<std::mutex> hold(instrument_lock); return instrument ? instrument->engine->flash_writes() : -1; }
+    std::vector<std::string> list_names() { std::lock_guard<std::mutex> hold(instrument_lock); return program_names(instrument.get()); }
+
     // setActive and createView may come on different threads; one machine only.
     Instrument* ensure() {
         std::lock_guard<std::mutex> hold(instrument_lock);
@@ -373,11 +474,14 @@ public:
         return instrument.get();
     }
 
+    Facet& controller() { return facet; }
+
 private:
     std::atomic<uint32> refs{1};
     Facet facet{*this};
     std::unique_ptr<Instrument> instrument;
     ProjectState project;
+    int state_program = -1;  // the program in the last project state given
     bool raw_channel_messages = false;  // the host sends channel messages as raw MIDI data events
     std::mutex instrument_lock;
     double rate = 48000;
@@ -388,6 +492,7 @@ Editor::Editor(Plugin& p, Engine& engine) : owner(p), view(engine, rom_folder() 
     size.right = load_editor_width();
     size.bottom = (int)std::lround(size.right / view.aspect());
     view.on_width_request([this](int width) { request_width(width); });
+    view.on_clock([this]() { owner.controller().unit_changed(); });
 }
 Editor::~Editor() {
     trace("editor %p deleted", this); view.detach(); static_cast<IComponent&>(owner).release(); }
@@ -395,6 +500,35 @@ Editor::~Editor() {
 tresult PLUGIN_API Facet::queryInterface(const TUID iid, void** obj) { return static_cast<IComponent&>(plugin).queryInterface(iid, obj); }
 uint32 PLUGIN_API Facet::addRef() { return static_cast<IComponent&>(plugin).addRef(); }
 uint32 PLUGIN_API Facet::release() { return static_cast<IComponent&>(plugin).release(); }
+void Facet::follow_unit() {
+    int now = plugin.unit_program();
+    if (now >= 0 && now != unit_had) { unit_had = now; chosen = now; }
+}
+tresult PLUGIN_API Facet::getProgramName(ProgramListID list, int32 index, String128 name) {
+    if (list != program_list || index < 0 || index >= ob12programs::count) return kInvalidArgument;
+    if (names.empty()) names = plugin.list_names();
+    copy_ascii(name, names[index].c_str());
+    return kResultOk;
+}
+void Facet::unit_changed() {
+    follow_unit();
+    if (told != chosen) {
+        told = chosen;
+        if (handler) handler->restartComponent(kParamValuesChanged);
+    }
+    // A program stored or renamed: once the flash has been quiet for a while the names are read again.
+    long now = plugin.flash_writes();
+    if (now != writes) { writes = now; settle = 60; return; }
+    if (!settle || --settle) return;
+    std::vector<std::string> fresh = plugin.list_names();
+    if (fresh == names) return;
+    names = fresh;
+    IUnitHandler* units = nullptr;
+    if (handler && handler->queryInterface(IUnitHandler::iid, (void**)&units) == kResultOk && units) {
+        units->notifyProgramListChange(program_list, kAllProgramInvalid);
+        units->release();
+    }
+}
 IPlugView* PLUGIN_API Facet::createView(FIDString name) {
     trace("createView %s", name ? name : "(null)");
     if (strcmp(name, ViewType::kEditor)) return nullptr;

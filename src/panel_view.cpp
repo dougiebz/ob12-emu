@@ -244,6 +244,7 @@ struct PanelView::Impl {
     std::vector<Run> runs;
     float art_w = 472, art_h = 126;
     std::function<void(int)> width_request;
+    std::function<void()> clock_tick;
     int width = 0, height = 0;
 
     int pot_value[sizeof panel_pots / sizeof panel_pots[0]];
@@ -1836,7 +1837,10 @@ struct PanelView::Impl {
             return 0;
         }
         case WM_ERASEBKGND: return 1;
-        case WM_TIMER: InvalidateRect(hwnd, nullptr, FALSE); return 0;
+        case WM_TIMER:
+            InvalidateRect(hwnd, nullptr, FALSE);
+            if (self->clock_tick) self->clock_tick();
+            return 0;
         case WM_LBUTTONDOWN: self->mouse_down(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)); return 0;
         case WM_MOUSEMOVE: self->mouse_move(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)); return 0;
         case WM_LBUTTONUP: self->mouse_up(); return 0;
@@ -1956,4 +1960,5 @@ float PanelView::aspect() const {
     return impl->art_w * (1 + impl->col_w() / panel_frame_w) / (impl->art_h * tall());
 }
 
+void PanelView::on_clock(std::function<void()> tick) { impl->clock_tick = std::move(tick); }
 void PanelView::on_width_request(std::function<void(int)> request) { impl->width_request = std::move(request); }

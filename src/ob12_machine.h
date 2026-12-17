@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <mmsystem.h>
 #include "ob12_engine.h"
+#include "ob12_programs.h"
 #include "panel_view.h"
 #include <algorithm>
 #include <atomic>
@@ -91,7 +92,9 @@ struct Instrument {
     // preferences page (PanelView::host_clock), which also sets the unit's page.
     std::atomic<float> host_tempo{0};
     double clock_phase = 0;
+    ob12programs::Choice program;  // from the host's list
     void run_block(int32_t* block) {
+        if (!state_work.load(std::memory_order_acquire)) program.step(*engine);
         engine->all_channels(PanelView::all_channels());  // a setting of the preferences page
         float tempo = PanelView::host_clock() ? host_tempo.load(std::memory_order_relaxed) : 0;
         if (tempo <= 0) { clock_phase = 0; engine->run(block, 240); return; }
@@ -167,7 +170,7 @@ struct Instrument {
         if (!state_work.load(std::memory_order_acquire)) return;
         std::unique_lock<std::mutex> hold(state_lock);
         if (!state_in.empty() && engine->memory_ready()) {
-            engine->load_state(state_in.data(), state_in.size());  // one it cannot take leaves the machine as it is
+            if (engine->load_state(state_in.data(), state_in.size())) program.cancel();  // one it cannot take leaves the machine as it is
             state_in.clear();
         }
         if (state_asked) {
@@ -193,6 +196,12 @@ struct Instrument {
         if (!state_made.wait_for(hold, std::chrono::seconds(2), [this]() { return state_answered; })) { state_asked = false; return false; }
         out.swap(state_out);
         return true;
+    }
+    // The program in use; -1 while the machine starts or a project's snapshot waits to be loaded.
+    int unit_program() const {
+        if (!engine || state_work.load(std::memory_order_acquire)) return -1;
+        int asked = program.pending();
+        return asked >= 0 ? asked : engine->program();
     }
     bool pull() {
         uint32_t r = read.load(std::memory_order_relaxed);
@@ -245,6 +254,12 @@ struct ProjectState {
         return !out.empty();
     }
 };
+
+// The programs' names for the host's list, with or without a machine.
+inline std::vector<std::string> program_names(const Instrument* instrument) {
+    const char* base = getenv("LOCALAPPDATA");
+    return ob12programs::names(instrument ? instrument->engine.get() : nullptr, rom_folder(), base ? std::string(base) + "\\OB12\\flash.bin" : "");
+}
 
 constexpr int min_editor_width = 600;
 

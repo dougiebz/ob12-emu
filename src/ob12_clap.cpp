@@ -376,12 +376,59 @@ bool state_load(const clap_plugin_t* plugin, const clap_istream_t* stream) {
 }
 const clap_plugin_state_t state = {state_save, state_load};
 
+// The unit's programs as presets inside the plug-in: the provider lists them for the host's browser, the
+// load key is the program's number ("A-001"), and loading one calls it up on the unit.
+bool preset_from_location(const clap_plugin_t* plugin, uint32_t kind, const char* location, const char* key) {
+    Plugin& p = self(plugin);
+    auto* host = (const clap_host_preset_load_t*)p.host->get_extension(p.host, CLAP_EXT_PRESET_LOAD);
+    if (!host) host = (const clap_host_preset_load_t*)p.host->get_extension(p.host, CLAP_EXT_PRESET_LOAD_COMPAT);
+    for (int i = 0; kind == CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN && key && i < ob12programs::count; i++) {
+        if (ob12programs::number(i) != key) continue;
+        Instrument* inst = p.ensure();
+        if (!inst) break;
+        inst->program.choose(i, true);
+        if (host && host->loaded) host->loaded(p.host, kind, location, key);
+        return true;
+    }
+    if (host && host->on_error) host->on_error(p.host, kind, location, key, 0, "not a program of the unit, or no firmware");
+    return false;
+}
+const clap_plugin_preset_load_t preset_load = {preset_from_location};
+
+const clap_preset_discovery_provider_descriptor_t provider_descriptor = {CLAP_VERSION_INIT, "com.github.tuth.ob12.programs", "OB-12 programs", "Tamas (private)"};
+bool provider_init(const clap_preset_discovery_provider_t* provider) {
+    auto* indexer = (const clap_preset_discovery_indexer_t*)provider->provider_data;
+    const clap_preset_discovery_location_t place = {CLAP_PRESET_DISCOVERY_IS_FACTORY_CONTENT, "OB-12 programs", CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr};
+    return indexer->declare_location(indexer, &place);
+}
+void provider_destroy(const clap_preset_discovery_provider_t* provider) { delete provider; }
+bool provider_get_metadata(const clap_preset_discovery_provider_t*, uint32_t kind, const char*, const clap_preset_discovery_metadata_receiver_t* to) {
+    if (kind != CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN) return false;
+    const clap_universal_plugin_id_t id = {"clap", descriptor.id};
+    std::vector<std::string> names = program_names(nullptr);
+    for (int i = 0; i < ob12programs::count; i++) {
+        if (!to->begin_preset(to, names[i].c_str(), ob12programs::number(i).c_str())) return true;
+        to->add_plugin_id(to, &id);
+        to->set_flags(to, CLAP_PRESET_DISCOVERY_IS_FACTORY_CONTENT);
+    }
+    return true;
+}
+const void* provider_get_extension(const clap_preset_discovery_provider_t*, const char*) { return nullptr; }
+uint32_t provider_count(const clap_preset_discovery_factory_t*) { return 1; }
+const clap_preset_discovery_provider_descriptor_t* provider_get_descriptor(const clap_preset_discovery_factory_t*, uint32_t index) { return index ? nullptr : &provider_descriptor; }
+const clap_preset_discovery_provider_t* provider_create(const clap_preset_discovery_factory_t*, const clap_preset_discovery_indexer_t* indexer, const char* id) {
+    if (!indexer || !id || strcmp(id, provider_descriptor.id)) return nullptr;
+    return new clap_preset_discovery_provider_t{&provider_descriptor, (void*)indexer, provider_init, provider_destroy, provider_get_metadata, provider_get_extension};
+}
+const clap_preset_discovery_factory_t preset_factory = {provider_count, provider_get_descriptor, provider_create};
+
 const void* plugin_get_extension(const clap_plugin_t*, const char* id) {
     if (!strcmp(id, CLAP_EXT_AUDIO_PORTS)) return &audio_ports;
     if (!strcmp(id, CLAP_EXT_NOTE_PORTS)) return &note_ports;
     if (!strcmp(id, CLAP_EXT_RENDER)) return &render;
     if (!strcmp(id, CLAP_EXT_GUI)) return &gui;
     if (!strcmp(id, CLAP_EXT_STATE)) return &state;
+    if (!strcmp(id, CLAP_EXT_PRESET_LOAD) || !strcmp(id, CLAP_EXT_PRESET_LOAD_COMPAT)) return &preset_load;
     return nullptr;
 }
 
@@ -399,7 +446,11 @@ const clap_plugin_factory_t factory = {factory_count, factory_descriptor, factor
 
 bool entry_init(const char*) { return true; }
 void entry_deinit() {}
-const void* entry_get_factory(const char* factory_id) { return !strcmp(factory_id, CLAP_PLUGIN_FACTORY_ID) ? &factory : nullptr; }
+const void* entry_get_factory(const char* factory_id) {
+    if (!strcmp(factory_id, CLAP_PLUGIN_FACTORY_ID)) return &factory;
+    if (!strcmp(factory_id, CLAP_PRESET_DISCOVERY_FACTORY_ID) || !strcmp(factory_id, CLAP_PRESET_DISCOVERY_FACTORY_ID_COMPAT)) return &preset_factory;
+    return nullptr;
+}
 
 }  // namespace
 

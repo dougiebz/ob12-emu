@@ -178,6 +178,7 @@ struct Engine::Impl {
     std::mutex input_lock;
     std::atomic<bool> input_waiting{false};
     std::vector<u8> midi_bytes;
+    int program_asked = -1;
     std::vector<std::vector<u8>> pending_sysex;
     int pending_gap = 100;
     bool forget = false;
@@ -350,6 +351,11 @@ struct Engine::Impl {
         if (!input_waiting.exchange(false)) return;
         std::lock_guard<std::mutex> hold(input_lock);
         if (!midi_bytes.empty()) { m->midi_in(midi_bytes); midi_bytes.clear(); }
+        if (program_asked >= 0) {
+            m->program_bank(program_asked >> 7 & 1);
+            m->midi_in({0xc0, (u8)(program_asked & 127)});
+            program_asked = -1;
+        }
         if (!pending_macro.empty()) { macro.assign(pending_macro.begin(), pending_macro.end()); pending_macro.clear(); macro_wait = 0; }
         if (forget) {
             forget = false;
@@ -825,6 +831,28 @@ bool Engine::load_state(const uint8_t* bytes, size_t count) {
     if (!io.ok || io.left) return false;
     e.after_load();
     return true;
+}
+
+namespace {
+const size_t state_program_at = 66 + master::Master::program_cell;  // the RAM comes after the Master's CPU, layout 2
+}
+
+int Engine::program() const { return sounding_ready() ? impl->m->program() : -1; }
+
+void Engine::call_program(int program) {
+    std::lock_guard<std::mutex> hold(impl->input_lock);
+    impl->program_asked = program & 255;
+    impl->input_waiting = true;
+}
+
+int Engine::program_in_state(const uint8_t* bytes, size_t count) {
+    SnapshotHead head;
+    if (count < sizeof head) return -1;
+    memcpy(&head, bytes, sizeof head);
+    if (memcmp(head.magic, snapshot_magic, 8) || head.layout != snapshot_layout || head.packed != count - sizeof head || head.size > (64u << 20)) return -1;
+    std::vector<uint8_t> plain;
+    if (!ob12state::unpack(bytes + sizeof head, head.packed, head.size, plain) || plain.size() <= state_program_at) return -1;
+    return plain[state_program_at];
 }
 
 bool Engine::memory_ready() const { return impl->m->flash[0x60000] != 0xff || impl->m->flash[0x80000] != 0xff || sounding_ready(); }

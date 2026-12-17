@@ -275,6 +275,12 @@ public:
     }
 
     Uart& link() { return uart[2]; }
+    static constexpr u32 program_cell = 0x1110a;  // EC110A: the program in use, 0 to 255, however it was called up
+    u8 program() const { return ram[program_cell]; }
+    // What bank select (CC 0, CC 32) sets for the next program change: EC105F2 is 1 once a bank has been
+    // selected since the start, EC115B6 1 for programs and 0 for timbres, EC115B7 the bank. Set here directly,
+    // because with the unit's MIDI CONTROLS on CUSTOM those two controllers move knobs and select no bank.
+    void program_bank(int bank) { ram[0x105f2] = 1; ram[0x115b6] = 1; ram[0x115b7] = (u8)bank; }
     // Everything a run changes, for a snapshot (ob12_state.h), but the flash: the stored programs stay
     // the unit's own, and the engine keeps them in their file.
     void state(StateIO& io) {

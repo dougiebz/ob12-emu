@@ -70,6 +70,12 @@ public:
     bool memory_ready() const;
     bool load_state(const uint8_t* bytes, size_t count);
     bool sounding_ready() const;                         // the Slave has reported in
+    // The program in use, 0 to 127 for bank A and 128 to 255 for bank B, as the firmware keeps it at
+    // EC110A, whether it was called up by MIDI, the dial or the keypad; -1 until the machine has started. The second is the
+    // same for a snapshot that no machine has loaded yet, -1 for anything else.
+    int program() const;
+    void call_program(int program);                      // calls one up: a program change, with its bank
+    static int program_in_state(const uint8_t* bytes, size_t count);
     // 240 x 64, one bit per pixel, 30 bytes a row. False until the Master has set up the LCD.
     bool lcd(uint8_t* bitmap) const;
     // The 16 LED latch bytes the Master last wrote (CS2, 68FF80-8F).

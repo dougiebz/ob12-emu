@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 #include "ob12_engine.h"
+#include "ob12_programs.h"
 #include "panel_view.h"
 #include "ob12_mac.h"
 
@@ -64,7 +65,9 @@ struct Instrument {
     // preferences page (PanelView::host_clock), which also sets the unit's page.
     std::atomic<float> host_tempo{0};
     double clock_phase = 0;
+    ob12programs::Choice program;  // from the host's presets
     void run_block(int32_t* block) {
+        if (!state_work.load(std::memory_order_acquire)) program.step(*engine);
         engine->all_channels(PanelView::all_channels());  // a setting of the preferences page
         float tempo = PanelView::host_clock() ? host_tempo.load(std::memory_order_relaxed) : 0;
         if (tempo <= 0) { clock_phase = 0; engine->run(block, 240); return; }
@@ -126,7 +129,7 @@ struct Instrument {
         if (!state_work.load(std::memory_order_acquire)) return;
         std::unique_lock<std::mutex> hold(state_lock);
         if (!state_in.empty() && engine->memory_ready()) {
-            engine->load_state(state_in.data(), state_in.size());  // one it cannot take leaves the machine as it is
+            if (engine->load_state(state_in.data(), state_in.size())) program.cancel();  // one it cannot take leaves the machine as it is
             state_in.clear();
         }
         if (state_asked) {

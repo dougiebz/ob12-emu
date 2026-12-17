@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 #include "ob12_engine.h"
+#include "host_clock.h"
 #include "ob12_programs.h"
 #include "panel_view.h"
 #include "ob12_mac.h"
@@ -58,24 +59,17 @@ struct Instrument {
     double position = 0, step = 1;
     float last[2] = {}, next[2] = {};
 
-    // The host's tempo goes to the unit as MIDI clock, 24 ticks to a quarter note; 0: no clock. The unit
+    // The host's tempo goes to the unit as MIDI clock (host_clock.h); 0: the host gives none. The unit
     // follows it where its SYSTEM, MIDI SYNC, RX CLOCK page says so (Arpeggio, Phrase Rec., Auto Morph:
-    // OFF as it comes, 1X to follow). The block runs a millisecond at a time, the machine's own step for
-    // taking input, so the ticks reach it evenly. Only when the user has set "follow host tempo" on the
+    // OFF as it comes, 1X to follow). Only when the user has set "follow host tempo" on the
     // preferences page (PanelView::host_clock), which also sets the unit's page.
     std::atomic<float> host_tempo{0};
-    double clock_phase = 0;
+    HostClock clock;
     ob12programs::Choice program;  // from the host's presets
     void run_block(int32_t* block) {
         if (!state_work.load(std::memory_order_acquire)) program.step(*engine);
         engine->all_channels(PanelView::all_channels());  // a setting of the preferences page
-        float tempo = PanelView::host_clock() ? host_tempo.load(std::memory_order_relaxed) : 0;
-        if (tempo <= 0) { clock_phase = 0; engine->run(block, 240); return; }
-        for (int part = 0; part < 5; part++) {
-            clock_phase += 0.001 * tempo / 60 * 24;
-            while (clock_phase >= 1) { clock_phase -= 1; const uint8_t tick = 0xf8; engine->midi(&tick, 1); }
-            engine->run(block + part * 96, 48);
-        }
+        clock.run(*engine, block, 240, PanelView::host_clock(), host_tempo.load(std::memory_order_relaxed));
     }
     bool start() {
         std::string rom = ob12mac::rom_folder();

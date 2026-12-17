@@ -70,6 +70,7 @@ public:
     int program() const;
     void call_program(int program);                      // calls one up: a program change, with its bank
     static int program_in_state(const uint8_t* bytes, size_t count);
+    static bool is_state(const uint8_t* bytes, size_t count);  // a snapshot of this engine, whatever its layout or firmware
     // 240 x 64, one bit per pixel, 30 bytes a row. False until the Master has set up the LCD.
     bool lcd(uint8_t* bitmap) const;
     // The 16 LED latch bytes the Master last wrote (CS2, 68FF80-8F).

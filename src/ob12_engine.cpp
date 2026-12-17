@@ -836,6 +836,8 @@ void Engine::call_program(int program) {
     impl->input_waiting = true;
 }
 
+bool Engine::is_state(const uint8_t* bytes, size_t count) { return count >= sizeof(SnapshotHead) && !memcmp(bytes, snapshot_magic, 8); }
+
 int Engine::program_in_state(const uint8_t* bytes, size_t count) {
     SnapshotHead head;
     if (count < sizeof head) return -1;

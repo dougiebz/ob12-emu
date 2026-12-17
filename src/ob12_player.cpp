@@ -14,6 +14,7 @@
 #include <vector>
 #include "live_io.h"
 #include "ob12_engine.h"
+#include "host_clock.h"
 #include "panel_view.h"
 #pragma comment(lib, "ole32.lib")
 #pragma comment(linker, "/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup")
@@ -78,13 +79,14 @@ int main(int argc, char** argv) {
         std::vector<int32_t> frames(480 * 2);
         std::vector<int16_t> block(480 * 2);
         uint8_t bytes[64];
+        HostClock clock;
         while (!stop) {
             if (midi) {
                 int n = live_midi_read(bytes, sizeof bytes);
                 engine.all_channels(PanelView::all_channels());  // a setting of the preferences page
                 if (n) engine.midi(bytes, n);
             }
-            engine.run(frames.data(), 480);
+            clock.run(engine, frames.data(), 480, PanelView::host_clock(), 0);
             for (int i = 0; i < 960; i++) block[i] = (int16_t)(frames[i] >> 8);
             if (engine.sounding_ready()) live_audio_write(block.data());
         }

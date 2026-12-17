@@ -388,6 +388,8 @@ bool state_load(const clap_plugin_t* plugin, const clap_istream_t* stream) {
         if (got == 0 || bytes.size() > (64u << 20)) break;
         bytes.insert(bytes.end(), chunk.begin(), chunk.begin() + got);
     }
+    // Nothing at all is what an instance that never ran saved; anything else must be one of ours.
+    if (!bytes.empty() && !Engine::is_state(bytes.data(), bytes.size())) return false;
     std::lock_guard<std::mutex> hold(p.instrument_lock);
     p.project.set(bytes.data(), bytes.size(), p.instrument.get());
     return true;

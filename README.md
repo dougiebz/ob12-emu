@@ -33,7 +33,8 @@ as pull requests 4, 5 and 6.
   - the data dial is dragged up and down;
   - the two tap tempo keys work (the keys and the Master's PPG0 timer were missing);
   - a keyboard that sends on another MIDI channel plays the unit;
-  - with FOLLOW HOST TEMPO on and no tempo coming in, as in the players, arpeggios run at 120 instead of falling silent;
+  - with FOLLOW HOST TEMPO on, the clock runs while the host plays and stops with it, so an arpeggio with HOLD stops too;
+    where no host says, as in the players, it runs at 120 instead of the arpeggio falling silent;
   - the keyboard section's keys and wheels follow MIDI IN, its ribbon plays, and wheel mode, keyboard sense,
     relative and hold take the mouse there;
   - the firmware is found in the user folder, and a notice says so when it is missing;

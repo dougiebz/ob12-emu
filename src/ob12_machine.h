@@ -125,7 +125,7 @@ struct Instrument {
     double position = 0, step = 1;  // resampling, frames of 48 kHz per host frame
     float last[2] = {}, next[2] = {};
 
-    // The host's tempo goes to the unit as MIDI clock (host_clock.h); 0: the host gives none. The unit
+    // The host's tempo goes to the unit as MIDI clock (host_clock.h); 0: the host gives none, -1: stopped. The unit
     // follows it where its SYSTEM, MIDI SYNC, RX CLOCK page says so (Arpeggio, Phrase Rec., Auto Morph:
     // OFF as it comes, 1X to follow). Only when the user has set "follow host tempo" on the
     // preferences page (PanelView::host_clock), which also sets the unit's page.

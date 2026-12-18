@@ -171,7 +171,10 @@ void plugin_on_main_thread(const clap_plugin_t*) {}
 clap_process_status plugin_process(const clap_plugin_t* plugin, const clap_process_t* process) {
     Plugin& p = self(plugin);
     Instrument* inst = p.instrument.get();
-    if (inst) inst->host_tempo.store(process->transport && (process->transport->flags & CLAP_TRANSPORT_HAS_TEMPO) ? (float)process->transport->tempo : 0, std::memory_order_relaxed);
+    if (inst) {
+        const clap_event_transport_t* t = process->transport;
+        inst->host_tempo.store(!t ? 0.f : !(t->flags & CLAP_TRANSPORT_IS_PLAYING) ? -1.f : (t->flags & CLAP_TRANSPORT_HAS_TEMPO) ? (float)t->tempo : 0.f, std::memory_order_relaxed);
+    }
     if (inst && inst->engine && process->in_events) {
         // A MIDI bridge: each message keeps its channel, as on the unit's MIDI IN. The host hands the
         // events over in sample order; they go to the Master's MIDI input at the start of the block.

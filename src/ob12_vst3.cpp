@@ -346,7 +346,10 @@ public:
 
     tresult PLUGIN_API process(ProcessData& data) override {
         Instrument* inst = instrument.get();
-        if (inst) inst->host_tempo.store(data.processContext && (data.processContext->state & ProcessContext::kTempoValid) ? (float)data.processContext->tempo : 0, std::memory_order_relaxed);
+        if (inst) {
+            const ProcessContext* c = data.processContext;
+            inst->host_tempo.store(!c ? 0.f : !(c->state & ProcessContext::kPlaying) ? -1.f : (c->state & ProcessContext::kTempoValid) ? (float)c->tempo : 0.f, std::memory_order_relaxed);
+        }
         if (inst && inst->engine) {
             // Notes, pressure and controller changes go to the Master's MIDI input in sample order.
             struct Message { int32 offset; int order; uint8_t bytes[3]; int count; std::vector<uint8_t> raw; };

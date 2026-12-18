@@ -464,7 +464,12 @@ OSStatus au_render(void* self, AudioUnitRenderActionFlags* flags, const AudioTim
     if (Instrument* clocked = p->live.load(std::memory_order_acquire)) {
         Float64 beat = 0, tempo = 0;
         bool known = p->host.beatAndTempoProc && p->host.beatAndTempoProc(p->host.hostUserData, &beat, &tempo) == noErr && tempo > 0;
-        clocked->host_tempo.store(known ? (float)tempo : 0, std::memory_order_relaxed);
+        // A stopped transport stops the clock (host_clock.h); a host that does not say plays.
+        Boolean playing = true, changed = false, recording = false, cycling = false;
+        Float64 at = 0, start = 0, end = 0;
+        if (p->host.transportStateProc2) p->host.transportStateProc2(p->host.hostUserData, &playing, &recording, &changed, &at, &cycling, &start, &end);
+        else if (p->host.transportStateProc) p->host.transportStateProc(p->host.hostUserData, &playing, &changed, &at, &cycling, &start, &end);
+        clocked->host_tempo.store(!playing ? -1.f : known ? (float)tempo : 0.f, std::memory_order_relaxed);
     }
 
     AudioUnitRenderActionFlags pre = (flags ? *flags : 0) | kAudioUnitRenderAction_PreRender;
